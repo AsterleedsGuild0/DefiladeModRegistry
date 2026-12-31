@@ -10,6 +10,8 @@
 - 每个发布只包含一个插件、一个主 ZIP。压缩包上限 64 MiB，解压总量 256 MiB，文件树最多 4096 个节点。详见[安装包规范](docs/mod-registry-docs/07-package-spec.md)。
 - `registry.json` 是可选的投稿描述，不替代游戏清单。`pluginId` 对应游戏内身份，`modId` 由中央仓库分配。GitHub 公开可见不等于允许转载，发布前必须核实授权。
 
+首次部署请从[测试环境配置与验收手册](docs/mod-registry-docs/09-test-deployment.md)开始。先验证签名发布和管理器安装，再接入投稿门户。手册按环境区分 GitHub Variables、Secrets 和 Cloudflare 绑定。
+
 ## 本地检查
 
 安装 [uv](https://docs.astral.sh/uv/) 后在仓库根目录运行。Python 版本和依赖由 `pyproject.toml` 与 `uv.lock` 管理。
