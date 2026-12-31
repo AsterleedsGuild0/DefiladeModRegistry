@@ -40,9 +40,26 @@ def snapshots(keys, load, now, refs):
     if not revisions and POINTER not in keys:
         return
     current = load(POINTER)['signed']['version']
-    require(current in revisions, 'missing current revision')
-    rollback = set(sorted(r for r in revisions if r <= current)[-2:])
-    for rev in sorted(revisions):
+    complete = {rev for rev in revisions if f'revisions/{rev}/targets/index.json' in keys}
+    require(current in complete, 'missing current revision')
+    # The immutable index is uploaded last. A partial prefix is never a
+    # rollback point. Reserve it forever and keep any surviving package refs.
+    for rev in sorted(revisions - complete):
+        print('::warning::Incomplete revision', rev, 'reserved; republish with a higher revision')
+        prefix = f'revisions/{rev}/snapshots/{rev}/'
+        for key in keys:
+            if not key.startswith(prefix):
+                continue
+            if key == prefix + 'catalog.json':
+                for item in validate('catalog', load(key))['mods']:
+                    if item['latest']:
+                        refs[item['latest']['sha256']].add(f'partial:{rev}')
+            elif key.startswith(prefix + 'mods/') and key.endswith('.json'):
+                for release in validate('manifest', load(key))['releases']:
+                    if release['available']:
+                        refs[release['artifacts'][0]['sha256']].add(f'partial:{rev}')
+    rollback = set(sorted(r for r in complete if r <= current)[-2:])
+    for rev in sorted(complete):
         prefix = f'revisions/{rev}/'
         index = validate('index', load(prefix + 'targets/index.json'))
         require(index['revision'] == rev, 'revision mismatch')
@@ -100,18 +117,37 @@ def git_refs(base, refs):
                         submission(data, f'PR:{n}', refs)
 
 
+def redundant(objects, h, reasons):
+    # A verified CAS copy can replace staging, never the reverse. A fresh
+    # scan or open PR still owns its frozen artifact independently.
+    if not any(r.startswith('snapshot:') for r in reasons):
+        return False
+    if any(r.startswith(('PR:', 'intake:', 'scan:', 'partial:')) for r in reasons):
+        return False
+    return f'blobs/sha256/{h[:2]}/{h}.zip' in objects['packages']
+
+
 def plan(objects, refs, old, now):
     marks, expired = {}, []
     for role, pattern in [('staging', r'(?:incoming|frozen)/([a-f0-9]{64})\.zip'),
                           ('packages', r'blobs/sha256/[a-f0-9]{2}/([a-f0-9]{64})\.zip')]:
         for key, obj in objects[role].items():
             match = re.fullmatch(pattern, key)
-            if not match or match[1] in refs:
+            if not match:
+                continue
+            h = match[1]
+            duplicate = role == 'staging' and redundant(objects, h, refs.get(h, ()))
+            if h in refs and not duplicate:
                 continue
             if role == 'packages' and key.split('/')[2] != match[1][:2]:
                 continue
             name = role + '/' + key
             stamp = [obj['ETag'], obj['Size'], obj['LastModified'].isoformat()]
+            if duplicate:
+                backup = objects['packages'][f'blobs/sha256/{h[:2]}/{h}.zip']
+                if backup['Size'] != obj['Size']:
+                    continue
+                stamp.append(backup['ETag'])
             prior = old.get(name)
             since = now
             if prior and prior['stamp'] == stamp and timedelta(0) <= now - datetime.fromisoformat(prior['checked']) <= timedelta(days=2):
@@ -147,7 +183,7 @@ def collect(client, buckets, objects, now, apply):
     for h in sorted(refs):
         print('KEEP', h, *sorted(refs[h]))
     for name, mark in marks.items():
-        print('UNREFERENCED', name, mark['since'])
+        print('DUPLICATE' if len(mark['stamp']) == 4 else 'UNREFERENCED', name, mark['since'])
     print('DRY RUN', len(expired), 'eligible:', *expired, flush=True)
     if not apply:
         return
@@ -159,8 +195,14 @@ def collect(client, buckets, objects, now, apply):
 
 def remove(client, buckets, name, stamp):
     role, key = name.split('/', 1)
+    if len(stamp) == 4:
+        require(role == 'staging', 'only staging can be redundant')
+        h = Path(key).stem
+        backup = f'blobs/sha256/{h[:2]}/{h}.zip'
+        with client.get_object(Bucket=buckets['packages'], Key=backup, IfMatch=stamp[3])['Body'] as stream:
+            require(hashlib.file_digest(stream, 'sha256').hexdigest() == h, 'invalid backup; retaining staged copy')
     head = client.head_object(Bucket=buckets[role], Key=key)
-    require([head['ETag'], head['ContentLength'], head['LastModified'].isoformat()] == stamp, 'object changed')
+    require([head['ETag'], head['ContentLength'], head['LastModified'].isoformat()] == stamp[:3], 'object changed')
     client.delete_object(Bucket=buckets[role], Key=key)
     print('DELETED', name)
 

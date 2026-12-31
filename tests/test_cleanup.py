@@ -27,6 +27,17 @@ class Cleanup(unittest.TestCase):
         self.obj['ETag'] = 'replacement'
         self.assertEqual(plan(self.objects, {}, marks, due)[1], [])
 
+    def test_only_idle_staging_copy_can_be_retired(self):
+        refs = {self.h: {'snapshot:1/demo/r1', 'release:demo/r1'}}
+        marks = {}
+        for day in range(8):
+            marks, expired = plan(self.objects, refs, marks, self.now + timedelta(days=day))
+        self.assertEqual(expired, [f'staging/frozen/{self.h}.zip'])
+        for reason in ('PR:4', 'scan:review', 'intake:report', 'partial:2'):
+            self.assertEqual(plan(self.objects, {self.h: refs[self.h] | {reason}}, marks, self.now + timedelta(days=7)), ({}, []))
+        self.objects['packages'].clear()
+        self.assertEqual(plan(self.objects, refs, marks, self.now + timedelta(days=7)), ({}, []))
+
     def test_unknown_paths_and_reports_never_selected(self):
         objects = {'packages': {self.key.replace('/aa/', '/ff/'): self.obj},
                    'staging': {k: self.obj for k in ['reviews/1/a.json', 'reports/a.json', 'frozen/manual.zip', 'metadata/timestamp.json']}}
@@ -68,6 +79,14 @@ class Cleanup(unittest.TestCase):
         reasons = set.union(*refs.values())
         self.assertIn('snapshot:2/example.se/r1', reasons)
         self.assertIn('snapshot:3/example.se/r1', reasons)
+        paths['revisions/4/snapshots/4/mods/example.dfl.json'] = paths['revisions/1/snapshots/1/mods/example.dfl.json']
+        refs.clear()
+        snapshots(paths, load, self.now, refs)
+        self.assertIn('partial:4', refs[h])
+        current = paths.pop('revisions/3/targets/index.json')
+        with self.assertRaisesRegex(ValueError, 'missing current'):
+            snapshots(paths, load, self.now, refs)
+        paths['revisions/3/targets/index.json'] = current
         del paths['revisions/2/snapshots/2/catalog.json']
         with self.assertRaises(KeyError):
             snapshots(paths, load, self.now, refs)

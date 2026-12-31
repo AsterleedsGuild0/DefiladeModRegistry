@@ -16,16 +16,58 @@ import {
   type Actor,
 } from "@/lib/policy";
 import { getJob, once, start, transition } from "@/lib/store";
-import { discover, reviewPR, revokePR, submitPR, syncRepo } from "@/lib/github";
+import {
+  discover,
+  resumeProposal,
+  reviewPR,
+  revokePR,
+  submitPR,
+  syncRepo,
+} from "@/lib/github";
 import { enqueue, refresh, signUpload } from "@/lib/objects";
 import { discoverNexus } from "@/lib/nexus";
 
-async function action(path: string, user: Actor, raw: unknown) {
+async function createProposal(
+  draft: Awaited<ReturnType<typeof start>>,
+  user: Actor,
+  create: () => Promise<typeof draft>,
+) {
+  if (draft.status === "proposing") return resumeProposal(draft);
+  if (draft.status !== "creating") return draft;
+  try {
+    return await create();
+  } catch (error) {
+    const current = await getJob(draft.id, user, false);
+    if (current.status === "creating") await transition(current, "failed");
+    else if (current.status === "proposing") {
+      const recovered = await refresh(current);
+      if (recovered.status !== "proposing") return recovered;
+    }
+    throw error;
+  }
+}
+
+async function action(
+  path: string,
+  user: Actor,
+  raw: unknown,
+  requestId: string,
+) {
+  const retry = path.match(/^proposals\/([^/]+)\/resume$/);
+  if (retry) {
+    const draft = await getJob(z.uuid().parse(retry[1]), user, false);
+    if (draft.kind === "revoke") admin(user);
+    return resumeProposal(draft);
+  }
   if (path === "discover") {
     const url = z.string().max(240);
     const input = z
       .discriminatedUnion("type", [
-        z.strictObject({ type: z.literal("github"), url }),
+        z.strictObject({
+          type: z.literal("github"),
+          url,
+          modId: modId.optional(),
+        }),
         z.strictObject({
           type: z.literal("nexus"),
           url,
@@ -39,16 +81,34 @@ async function action(path: string, user: Actor, raw: unknown) {
         input.fileId,
       );
       const { modId: nexusModId, url: sourceUrl, ...origin } = nexus;
-      const job = await start(user, "nexus", "metadata", {
-        ...origin,
-        nexusModId,
-        sourceUrl,
-        ...metadata,
-      });
+      const job = await start(
+        user,
+        "nexus",
+        "metadata",
+        {
+          ...origin,
+          nexusModId,
+          sourceUrl,
+          ...metadata,
+        },
+        0,
+        null,
+        requestId,
+      );
       return { jobId: job.id };
     }
     return enqueue(
-      await start(user, "github", "pending", await discover(input.url)),
+      await start(
+        user,
+        "github",
+        "pending",
+        input.modId
+          ? { ...(await syncRepo(input.modId, input.url)), modId: input.modId }
+          : await discover(input.url),
+        0,
+        null,
+        requestId,
+      ),
     );
   }
   if (path === "uploads") {
@@ -80,6 +140,8 @@ async function action(path: string, user: Actor, raw: unknown) {
         "uploading",
         { ...file, ...source },
         file.size,
+        null,
+        requestId,
       ),
     );
   }
@@ -105,20 +167,22 @@ async function action(path: string, user: Actor, raw: unknown) {
       { ...j.data, ...data.metadata, permissionClaim: true },
       0,
       j.id,
+      requestId,
     );
-    try {
-      const pr = await submitPR(user, draft.id, data.metadata, j);
-      await transition(draft, "review", { ...draft.data, ...pr });
-      return { submissionId: draft.id, ...pr };
-    } catch (e) {
-      await transition(draft, "failed");
-      throw e;
-    }
+    const saved = await createProposal(draft, user, () =>
+      submitPR(user, draft, data.metadata, j),
+    );
+    return {
+      submissionId: saved.id,
+      url: saved.data.url,
+      pr: saved.data.pr,
+      commit: saved.data.commit,
+    };
   }
   admin(user);
   const decision = path.match(/^admin\/reviews\/([^/]+)$/);
   if (decision) {
-    const j = await getJob(z.uuid().parse(decision[1]), user),
+    const j = await refresh(await getJob(z.uuid().parse(decision[1]), user)),
       input = review.parse(raw);
     admin(user, j.owner);
     insist(
@@ -129,7 +193,10 @@ async function action(path: string, user: Actor, raw: unknown) {
       "review",
       "候选或报告已更改",
     );
-    const pending = await transition(j, "reviewing");
+    const pending = await transition(j, "reviewing", {
+      ...j.data,
+      reviewStarted: Date.now(),
+    });
     try {
       await reviewPR(j, input.decision === "approve", user.id);
     } catch (e) {
@@ -145,23 +212,30 @@ async function action(path: string, user: Actor, raw: unknown) {
   if (path === "admin/sync") {
     const input = z.object({ modId }).strict().parse(raw);
     return enqueue(
-      await start(user, "sync", "pending", {
-        ...(await syncRepo(input.modId)),
-        ...input,
-      }),
+      await start(
+        user,
+        "sync",
+        "pending",
+        {
+          ...(await syncRepo(input.modId)),
+          ...input,
+        },
+        0,
+        null,
+        requestId,
+      ),
     );
   }
   if (path === "admin/revoke") {
     const input = revocation.parse(raw),
-      j = await start(user, "revoke", "creating", input);
-    try {
-      const pr = await revokePR(j.id, input);
-      await transition(j, "requested", { ...input, ...pr });
-      return { jobId: j.id, ...pr };
-    } catch (e) {
-      await transition(j, "failed");
-      throw e;
-    }
+      j = await start(user, "revoke", "creating", input, 0, null, requestId);
+    const saved = await createProposal(j, user, () => revokePR(j, input));
+    return {
+      jobId: saved.id,
+      url: saved.data.url,
+      pr: saved.data.pr,
+      commit: saved.data.commit,
+    };
   }
   throw new Fault(404, "missing", "接口不存在");
 }
@@ -197,8 +271,8 @@ async function handle(
     );
     const body = await req.text();
     insist(Buffer.byteLength(body) <= 16384, 413, "size", "表单过大");
-    const result = await once(user, path, key, body, () =>
-      action(path, user, JSON.parse(body)),
+    const result = await once(user, path, key, body, (id) =>
+      action(path, user, JSON.parse(body), id),
     );
     return Response.json(result, {
       status: path === "uploads" ? 201 : 202,

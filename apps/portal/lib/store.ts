@@ -60,10 +60,41 @@ export async function start(
   data: Job["data"],
   bytes = 0,
   parent: string | null = null,
+  id: string = randomUUID(),
 ) {
-  const id = randomUUID(),
-    now = Date.now();
+  const now = Date.now();
   const database = db();
+  const prior = await database
+    .prepare(
+      "SELECT * FROM jobs WHERE id=? OR parent=? ORDER BY id=? DESC LIMIT 1",
+    )
+    .bind(id, parent, id)
+    .first();
+  if (prior) {
+    const existing = job(prior);
+    own(user, existing.owner, false);
+    insist(existing.kind === kind, 409, "duplicate", "请求关联的任务不匹配");
+    if (existing.status !== "failed") {
+      if (parent) {
+        insist(
+          ["modId", "name", "description", "author", "sha256"].every(
+            (k) => existing.data[k] === data[k],
+          ),
+          409,
+          "duplicate",
+          "该候选已关联其他投稿内容",
+        );
+      }
+      return existing;
+    }
+    if (existing.id === id) {
+      if (parent || kind === "revoke")
+        return transition(existing, "creating", data);
+      if (kind === "github" || kind === "sync")
+        return transition(existing, "pending", data);
+      insist(false, 409, "failed", "原任务已失败，请新建上传");
+    }
+  }
   const values = [
     id,
     user.id,
@@ -140,46 +171,67 @@ export async function once(
   operation: string,
   nonce: string,
   body: string,
-  run: () => Promise<unknown>,
+  run: (jobId: string) => Promise<unknown>,
 ) {
   const now = Date.now(),
     key = [user.id, operation, nonce];
   const database = db(),
     hash = digest(body);
-  const [, claim, existing] = await database.batch<{ digest: string; result: string | null }>([
+  const claim = randomUUID();
+  const [, , existing] = await database.batch<{
+    digest: string;
+    result: string | null;
+    claim: string;
+    jobId: string;
+  }>([
     database
-      .prepare("DELETE FROM requests WHERE created<?")
-      .bind(now - 86400000),
+      .prepare("DELETE FROM requests WHERE created<? AND deadline<=?")
+      .bind(now - 86400000, now),
     database
       .prepare(
-        `INSERT INTO requests SELECT ?,?,?,?,?,NULL
-      WHERE (SELECT count(*) FROM requests WHERE owner=? AND created>?) < 20
-      ON CONFLICT DO NOTHING`,
+        `INSERT INTO requests(owner,operation,nonce,digest,created,claim,deadline,jobId)
+      SELECT ?,?,?,?,?,?,?,? WHERE (
+        SELECT count(*) FROM requests WHERE owner=? AND created>? AND NOT(operation=? AND nonce=?)
+      ) < 20 ON CONFLICT(owner,operation,nonce) DO UPDATE SET
+        claim=excluded.claim, deadline=excluded.deadline, jobId=coalesce(requests.jobId,excluded.jobId)
+      WHERE requests.result IS NULL AND requests.digest=excluded.digest AND requests.deadline<=?`,
       )
-      .bind(...key, hash, now, user.id, now - 60000),
+      .bind(
+        ...key,
+        hash,
+        now,
+        claim,
+        now + 120000,
+        randomUUID(),
+        user.id,
+        now - 60000,
+        operation,
+        nonce,
+        now,
+      ),
     database
       .prepare(
-        "SELECT digest,result FROM requests WHERE owner=? AND operation=? AND nonce=?",
+        "SELECT digest,result,claim,jobId FROM requests WHERE owner=? AND operation=? AND nonce=?",
       )
       .bind(...key),
   ]);
-  if (!claim.meta.changes) {
-    const row = existing.results[0];
-    insist(row, 429, "rate", "请求过于频繁，请稍后重试");
-    insist(
-      row.digest === hash && row.result,
-      409,
-      "idempotency",
-      "重复请求内容不同或仍在处理",
-    );
-    return JSON.parse(String(row.result));
+  const row = existing.results[0];
+  insist(row, 429, "rate", "请求过于频繁，请稍后重试");
+  insist(row.digest === hash, 409, "idempotency", "重复请求内容不同");
+  if (row.result) return JSON.parse(row.result);
+  insist(row.claim === claim, 409, "idempotency", "重复请求仍在处理");
+  const finish = database.prepare(
+    "UPDATE requests SET result=?,deadline=0 WHERE owner=? AND operation=? AND nonce=? AND claim=? AND result IS NULL",
+  );
+  try {
+    const result = await run(row.jobId);
+    const saved = await finish
+      .bind(JSON.stringify(result), ...key, claim)
+      .run();
+    insist(saved.meta.changes, 409, "idempotency", "请求已由其他任务接管");
+    return result;
+  } catch (error) {
+    await finish.bind(null, ...key, claim).run();
+    throw error;
   }
-  const result = await run();
-  await database
-    .prepare(
-      "UPDATE requests SET result=? WHERE owner=? AND operation=? AND nonce=? AND created=?",
-    )
-    .bind(JSON.stringify(result), ...key, now)
-    .run();
-  return result;
 }

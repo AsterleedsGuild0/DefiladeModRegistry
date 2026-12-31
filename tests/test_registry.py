@@ -132,6 +132,30 @@ class Registry(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'permission'):
             records(self.base)
 
+    def test_maintenance_pr(self):
+        from contextlib import chdir
+        import shutil
+        self.seed()
+        candidate = self.root / 'candidate'
+        shutil.copytree(self.base, candidate / 'registry')
+        new = 'registry/releases/example.se/r2.json'
+        permission = 'registry/permissions/se.json'
+        old = 'registry/releases/example.se/r1.json'
+        release = dict(decode((self.root / old).read_bytes()), releaseId='r2', version='v1.3.0', sequence=2)
+        write(candidate / new, release)
+        with chdir(self.root):
+            check(candidate, [new, permission], maintainer=True)
+            for changes in ([old], [new, 'registry/sources/local/example.se.yaml'], [new, 'tools/review.py']):
+                with self.assertRaises(ValueError):
+                    check(candidate, changes, maintainer=True)
+            with self.assertRaises(ValueError):
+                check(candidate, [new])
+            with self.assertRaises(ValueError):
+                check(candidate, [new], revocation=True, maintainer=True)
+            (candidate / permission).unlink()
+            with self.assertRaises(ValueError):
+                check(candidate, [permission], maintainer=True)
+
     def test_rejected_packages(self):
         dfl = sample('dfl')
         se = sample('se')

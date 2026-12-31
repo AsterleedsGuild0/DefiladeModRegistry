@@ -25,7 +25,8 @@ class Review(unittest.TestCase):
         self.now = datetime.now(UTC)
         self.report = dict(batch=self.batch, reports={}, submittedBy=2, scannedAt=self.now.isoformat())
         for key, candidate in self.batch['artifacts'].items():
-            self.report['reports'][key] = dict(result='PASS', identity=candidate['identity'], artifactSha256=candidate['sha256'], scannerVersions=dict(yara='4', pefile='1', clamav='1'), findings=[])
+            self.report['reports'][key] = dict(result='PASS', identity=candidate['identity'], artifactSha256=candidate['sha256'],
+                                               scannedAt=self.now.isoformat(), submittedBy=2, scannerVersions=dict(yara='4', pefile='1', clamav='1'), findings=[])
 
     def test_native_and_script_rules(self):
         files = fixtures.sample('dfl')
@@ -49,9 +50,12 @@ class Review(unittest.TestCase):
 
     @unittest.skipUnless(os.getenv('SCANNER_DOCKER'), 'requires the offline worker image')
     def test_container(self):
+        versions = sandbox()
         for loader, expected in [('dfl', 'PASS'), ('se', 'WARNING')]:
             fixtures.pack(self.f.file, fixtures.sample(loader))
-            self.assertEqual(sandbox(self.f.file)['result'], expected)
+            result = sandbox(self.f.file)
+            self.assertEqual(result['result'], expected)
+            self.assertEqual(result['scannerVersions'], versions)
 
     def test_attestation(self):
         signer = Ed25519PrivateKey.generate()
@@ -78,6 +82,39 @@ class Review(unittest.TestCase):
             scan['result'] = status
             with self.assertRaises(ValueError):
                 approval(self.batch, self.report, 3, allowed, reasons, self.now)
+
+    def test_changed_releases_only(self):
+        first, second = 'example.dfl/r1', 'example.se/r1'
+        scan = self.report['reports'][first]
+        scan.update(result='WARNING', findings=[dict(ruleId='NetworkAccess', entry=1)])
+        previous = approval(self.batch, self.report, 3, {3}, {first + ':0': 'checked'}, self.now)['approvals']
+        self.batch['artifacts'][second]['owners'] = [4]
+        decision = approval(self.batch, self.report, 1, {1}, {}, self.now, previous)
+        self.assertEqual(decision['approvals'][first]['reviewer'], 3)
+        self.assertEqual(decision['approvals'][second]['reviewer'], 1)
+        with self.assertRaisesRegex(ValueError, 'author'):
+            approval(self.batch, self.report, 4, {4}, {}, self.now, previous)
+        scan['findings'][0]['entry'] = 2
+        with self.assertRaisesRegex(ValueError, 'author'):
+            approval(self.batch, self.report, 1, {1}, {}, self.now, previous)
+        with self.assertRaisesRegex(ValueError, 'disposition'):
+            approval(self.batch, self.report, 3, {3}, {}, self.now, previous)
+
+    def test_permission_change_invalidates_only_affected_approval(self):
+        fixtures.write(self.f.base / 'permissions/dfl.json',
+                       dict(modId='example.dfl', redistribution=True, evidenceSha256='2'*64))
+        changed = candidates(self.f.base, 'b'*40)['artifacts']
+        self.assertEqual(changed['example.se/r1'], self.batch['artifacts']['example.se/r1'])
+        self.assertNotEqual(changed['example.dfl/r1'], self.batch['artifacts']['example.dfl/r1'])
+
+    def test_reissued_batch_cannot_refresh_scan(self):
+        scan = self.report['reports']['example.se/r1']
+        scan['submittedBy'] = 3
+        with self.assertRaisesRegex(ValueError, 'original scanner'):
+            approval(self.batch, self.report, 3, {3}, {}, self.now)
+        scan['scannedAt'] = (self.now - timedelta(hours=25)).isoformat()
+        with self.assertRaisesRegex(ValueError, 'expired scan'):
+            approval(self.batch, self.report, 4, {4}, {}, self.now)
 
     def test_stale_report(self):
         for field in ('sourceCommit', 'policyVersion', 'treeSha256'):

@@ -2,6 +2,7 @@
 import hashlib
 import os
 import re
+import sys
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from urllib.parse import urlsplit
@@ -84,6 +85,9 @@ def main():
                             aws_access_key_id=os.environ[prefix+'R2_ACCESS_KEY_ID'], aws_secret_access_key=os.environ[prefix+'R2_SECRET_ACCESS_KEY'],
                             config=Config(request_checksum_calculation='when_required', response_checksum_validation='when_required'))
     intake, incoming = client('PORTAL_'), os.environ['PORTAL_BUCKET']
+    if sys.argv[1:] == ['--started']:
+        immutable(intake, incoming, f"started/{job['id']}", b'started')
+        return
     frozen = os.environ['R2_STAGING_BUCKET']
     require(incoming != frozen, 'separate intake bucket required')
     result = dict(status='failed')

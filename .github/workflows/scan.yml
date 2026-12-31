@@ -6,6 +6,10 @@ on:
         type: choice
         required: true
         options: [test, production]
+      force_rescan:
+        description: Ignore previous scans and inspect every distinct ZIP again
+        type: boolean
+        default: false
 permissions:
   contents: read
 concurrency:
@@ -38,3 +42,5 @@ jobs:
           R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
           R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
           SCAN_PRIVATE_B64: ${{ secrets.SCAN_PRIVATE_B64 }}
+          FORCE_RESCAN: ${{ inputs.force_rescan }}
+          TUF_ROOT_B64: ${{ vars.TUF_ROOT_B64 }}

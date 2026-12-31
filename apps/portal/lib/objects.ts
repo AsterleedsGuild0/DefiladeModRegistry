@@ -4,7 +4,7 @@ import { getCloudflareContext } from "@opennextjs/cloudflare";
 import { z } from "zod";
 import { env, insist, hash, MAX } from "./policy";
 import { digest, transition, type Job } from "./store";
-import { dispatch } from "./github";
+import { dispatch, reconcile } from "./github";
 
 function object(j: Job) {
   return `uploads/${j.owner}/${j.id}.zip`;
@@ -35,6 +35,14 @@ export async function signUpload(j: Job) {
   };
 }
 export async function enqueue(j: Job) {
+  if (["queued", "scanning", "ready"].includes(j.status))
+    return { jobId: j.id, status: j.status };
+  insist(
+    j.status === "pending" || j.status === "uploading",
+    409,
+    "state",
+    "任务已结束",
+  );
   if (j.kind === "upload") {
     insist(
       j.status === "uploading" && Date.now() - j.created < 600000,
@@ -51,7 +59,10 @@ export async function enqueue(j: Job) {
       insist(false, 413, "length", "上传大小不符");
     }
   }
-  const queued = await transition(j, "scanning");
+  const queued = await transition(j, "queued", {
+    ...j.data,
+    queuedAt: Date.now(),
+  });
   try {
     if (j.data.type === "github") {
       const budget = await getCloudflareContext().env.INTAKE.get(
@@ -70,7 +81,7 @@ export async function enqueue(j: Job) {
     await transition(queued, "failed");
     throw e;
   }
-  return { jobId: j.id, status: "scanning" };
+  return { jobId: j.id, status: "queued" };
 }
 const resultSchema = z
   .object({
@@ -139,19 +150,43 @@ export function verifiedResult(j: Job, raw: Buffer, publicKey: string) {
   return { ...r, reportHash: digest(raw) };
 }
 export async function refresh(j: Job) {
-  if (!["ready", "scanning"].includes(j.status)) return j;
-  if (Date.now() - j.created >= 3 * 86400000) return transition(j, "expired");
-  if (j.status === "ready") return j;
-  const response = await getCloudflareContext().env.INTAKE.get(
-    `results/${j.id}.json`,
-  );
-  if (!response)
-    return Date.now() - j.created > 3600000 ? transition(j, "failed") : j;
+  if (["submission", "revoke"].includes(j.kind)) return reconcile(j);
+  const now = Date.now();
+  if (j.status === "ready")
+    return now - Number(j.data.readyAt ?? j.created) >= 3 * 86400000
+      ? transition(j, "expired")
+      : j;
+  if (!["queued", "scanning"].includes(j.status)) return j;
+  const bucket = getCloudflareContext().env.INTAKE;
+  const response = await bucket.get(`results/${j.id}.json`);
+  if (!response) {
+    if (j.data.startedAt)
+      return now - Number(j.data.startedAt) >= 3600000
+        ? transition(j, "failed")
+        : j;
+    const marker = await bucket.head(`started/${j.id}`);
+    if (marker) {
+      const startedAt = marker.uploaded.getTime();
+      return transition(j, now - startedAt >= 3600000 ? "failed" : "scanning", {
+        ...j.data,
+        startedAt,
+      });
+    }
+    return now - Number(j.data.queuedAt ?? j.created) >= 4 * 86400000
+      ? transition(j, "failed")
+      : j;
+  }
   insist(response.size && response.size < 65536, 409, "report", "无效扫描结果");
   const data = verifiedResult(
     j,
     Buffer.from(await response.arrayBuffer()),
     env("SCAN_PUBLIC_B64"),
   );
-  return transition(j, data.status, { ...j.data, ...data });
+  const readyAt = response.uploaded.getTime();
+  const expired = data.status === "ready" && now - readyAt >= 3 * 86400000;
+  return transition(j, expired ? "expired" : data.status, {
+    ...j.data,
+    ...data,
+    readyAt,
+  });
 }

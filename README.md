@@ -38,7 +38,9 @@ GitHub 定时检查只生成候选 Issue。Nexus 投稿需提供原始 ZIP，未
 
 R2 容量巡检和 ZIP 回收默认只读。先核对引用清单与备份，再按 [M6 存储巡检与回收](docs/mod-registry-docs/05-implementation-plan.md#m6-存储巡检与回收) 分环境开启定时执行。
 
-1. 参考[注册协议与 CLI](docs/mod-registry-docs/02-registry-spec.md)准备 `registry/` 下的来源、授权摘要、发布及撤销记录。用 `tools.registry validate` 校验记录。PR 校验只允许修改来源，不等于审核批准。
+首次发布后启用[已发布快照续签](docs/mod-registry-docs/02-registry-spec.md#已发布快照续签)。门户升级时先应用 D1 迁移，并同步更新入口桶生命周期与扫描工作流。
+
+1. 参考[注册协议与 CLI](docs/mod-registry-docs/02-registry-spec.md)准备 `registry/` 记录。普通投稿只修改来源；`RELEASE_MAINTAINER_IDS` 中的维护者通过独立 PR 提交授权和新增版本。用 `tools.registry validate` 校验记录。PR 通过不等于发布批准。
 2. 本地使用 `tools.registry init` 建立独立测试信任根，`publish` 生成带签名的站点，`verify` 使用站外根验证。测试密钥不得用于生产。根私钥离线保管。
 3. R2 使用私有暂存桶、公开安装包桶和目录桶。ZIP 按 SHA256 寻址，先写不可变快照，最后切换 `metadata/timestamp.json`。测试和生产分别使用 GitHub Environments 的密钥与变量，详见[环境配置](docs/mod-registry-docs/02-registry-spec.md#7-m2-测试分发)。
 

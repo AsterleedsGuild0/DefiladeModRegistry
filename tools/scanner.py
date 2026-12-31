@@ -76,4 +76,9 @@ def scan(package):
 
 
 if __name__ == '__main__':
-    print(json.dumps(scan(Path(sys.argv[1])), sort_keys=True))
+    if sys.argv[1] == '--versions':
+        subprocess.run(['clamscan', '--fail-if-cvd-older-than=2', '--no-summary', '--infected', str(RULES)], check=True, timeout=120)
+        version = subprocess.check_output(['clamscan', '--version'], timeout=10, text=True).strip()
+        print(json.dumps(dict(yara=yara.__version__, pefile=pefile.__version__, clamav=version)))
+    else:
+        print(json.dumps(scan(Path(sys.argv[1])), sort_keys=True))

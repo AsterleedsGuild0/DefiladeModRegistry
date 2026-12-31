@@ -26,9 +26,17 @@ jobs:
         with:
           persist-credentials: false
       - run: python3 -m pip install --user uv==0.14.0
+      - run: uv sync --locked
+      - name: Record scanner start
+        run: uv run --offline --locked python -m tools.portal --started
+        env:
+          CANDIDATE: ${{ inputs.candidate }}
+          R2_ACCOUNT_ID: ${{ vars.R2_ACCOUNT_ID }}
+          PORTAL_BUCKET: ${{ vars.PORTAL_BUCKET }}
+          PORTAL_R2_ACCESS_KEY_ID: ${{ secrets.PORTAL_R2_ACCESS_KEY_ID }}
+          PORTAL_R2_SECRET_ACCESS_KEY: ${{ secrets.PORTAL_R2_SECRET_ACCESS_KEY }}
       - name: Prepare offline worker
         run: |
-          uv sync --locked
           uv export --locked --only-group scan --no-emit-project -o scan-requirements.txt
           docker build -t registry-scanner:local -f security/Scanner.Dockerfile .
       - name: Validate and freeze

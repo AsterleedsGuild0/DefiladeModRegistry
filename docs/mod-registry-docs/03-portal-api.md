@@ -20,6 +20,7 @@ v1.1 设计稿。门户仅管理社区 Registry，不接管玩家的自定义源
 | POST /api/uploads/:id/complete | 核对归属、有效期、对象及大小；提交冻结任务，不信任客户端哈希 |
 | POST /api/submissions | source,metadata,uploadId 或 discoveryId,permissionClaim → submissionId,PR URL；核对归属及冻结对象 |
 | GET /api/submissions/:id | 状态、脱敏报告、PR 链接；仅本人或维护者 |
+| POST /api/proposals/:id/resume | 仅任务所有者恢复已固定提交的 PR；撤销申请仍需管理员重新验证 |
 | POST /api/admin/reviews/:id | decision,reportHash,reason；审批绑定具体候选，无权自批 |
 | POST /api/admin/sync | modId → jobId；触发可信 workflow |
 | POST /api/admin/revoke | scope,reason 及对应发布标识或哈希 → jobId；按 02 撤销 |
@@ -41,7 +42,7 @@ v1.1 设计稿。门户仅管理社区 Registry，不接管玩家的自定义源
 
 Auth.js GitHub OAuth；会话 Cookie Secure/HttpOnly/SameSite；管理员由受保护的 GitHub 数字 ID allowlist 决定，敏感操作重新验证。GitHub App 仅安装目标仓库，投稿和管理任务分开授权。关闭版本预览 URL，测试 Worker 不注入生产凭证。门户不具备正式桶写权限及发布签名私钥。
 
-GitHub 存正式数据及 PR 状态；私有 R2 存上传及报告。D1 的 `sessions` 用于撤销登录，`jobs` 记录状态、归属和上传预留，`requests` 按用户、操作、幂等键去重。D1 `batch` 在一个事务内过期回收并条件写入；唯一索引防止重复投稿。外部调用不在事务内，未完成的幂等键拒绝重放，异常时先核对远端 PR。保留策略及个人数据删除流程上线前确认。
+GitHub 存正式数据及 PR 状态；私有 R2 存上传及报告。D1 的 `sessions` 用于撤销登录，`jobs` 记录状态、归属和上传预留，`requests` 按用户、操作、幂等键去重。升级前应用 `0002_recovery.sql`。成功结果保留 24 小时；失败释放租约，异常中断 2 分钟后可用原键和相同内容接管任务。创建分支前固定提交 SHA；任务详情核对远端 PR，若中断可点击「核对并继续创建 PR」。提交变化或存在多个匹配 PR 时须人工核实。保留策略及个人数据删除流程上线前确认。
 
 ## 5. 部署
 
@@ -64,7 +65,7 @@ GitHub 存正式数据及 PR 状态；私有 R2 存上传及报告。D1 的 `ses
 | 投稿 App | `SUBMISSION_APP_ID`、`SUBMISSION_INSTALLATION_ID`、`SUBMISSION_APP_KEY_B64`（私钥 PEM 整体 Base64）；仅目标仓库 Contents、Pull requests 读写，不能绕过保护分支 |
 | 工作流 App | `TASK_APP_ID`、`TASK_INSTALLATION_ID`、`TASK_APP_KEY_B64`；独立安装，Actions 写入、Contents 和 Pull requests 读写；仅允许对受保护仓库发起任务与撤销 PR，不授予合并豁免 |
 | 目录 | `REGISTRY_URL` 为公开目录 HTTPS 基址，`PORTAL_ENV` 取 `test` 或 `production` |
-| 上传 | `R2_ACCOUNT_ID`、`PORTAL_BUCKET`、`PORTAL_R2_ACCESS_KEY_ID`、`PORTAL_R2_SECRET_ACCESS_KEY` 仅访问独立私有入口桶，不得访问冻结、签名和分发桶。CORS 仅允许门户 origin 的 PUT、Content-Type；`uploads/` 设置 1 天生命周期，`results/` 至少保留至投稿完成 |
+| 上传 | `R2_ACCOUNT_ID`、`PORTAL_BUCKET`、`PORTAL_R2_ACCESS_KEY_ID`、`PORTAL_R2_SECRET_ACCESS_KEY` 仅访问独立私有入口桶，不得访问冻结、签名和分发桶。CORS 仅允许门户 origin 的 PUT、Content-Type；`uploads/`、`started/` 设置至少 5 天生命周期，`results/` 至少保留至投稿完成 |
 | 扫描验证 | `SCAN_PUBLIC_B64` 使用对应入口环境专用的 Ed25519 公钥，不能复用 M3 发布审批密钥 |
 
 在 GitHub 仓库变量设置 `PORTAL_TASK_BOT_ID` 为工作流 App 的 **bot 用户数字 ID**，不是安装 ID。保护 `intake-test` 与 `intake-production` 两个 GitHub Environment，仅允许 main。变量：`R2_ACCOUNT_ID`、`PORTAL_BUCKET`、`R2_STAGING_BUCKET`；Secrets：入口桶的 `PORTAL_R2_ACCESS_KEY_ID`、`PORTAL_R2_SECRET_ACCESS_KEY`，仅限暂存桶的 `R2_ACCESS_KEY_ID`、`R2_SECRET_ACCESS_KEY`，以及通过 `tools.review keygen` 独立生成的 `SCAN_PRIVATE_B64`。容器不继承这些变量。
@@ -73,9 +74,11 @@ GitHub 存正式数据及 PR 状态；私有 R2 存上传及报告。D1 的 `ses
 
 维护者可查阅记录、绑定报告摘要与 PR 提交初审、手动同步已登记 GitHub 来源，以及发起撤销 PR。初审通过不会自动合并或分发；仍须独立核实授权、写入正式发布记录并通过 [M3](04-security-review.md#8-m3-操作手册)。上线前以两个独立 GitHub 账号验证归属、越权、回调与拒绝自审，核对 R2 CORS 和过期回收，演练超时、上传替换、重复提交和关闭 PR。
 
-扫描后的候选从任务创建起 3 天内可提交，过期请重新投稿；已进入 PR 审核的候选不受此期限限制。达到存储暂停阈值时不派发新的 GitHub 包下载，详见 [M6 运维配置](05-implementation-plan.md#m6-存储巡检与回收)。
+排队最多等待 4 天，收到 Actions 开始信号后单独计时 1 小时。签名结果写入后 3 天内可提交，已进入 PR 审核的候选不受此期限限制。达到存储暂停阈值时不派发新的 GitHub 包下载，详见 [M6 运维配置](05-implementation-plan.md#m6-存储巡检与回收)。
 
 ## 7. M5 来源发现
+
+手动同步和填写已登记模组 ID 的 GitHub 投稿均使用 `sync.assetPattern`，并核对仓库数字 ID。新登记不指定筛选规则，要求最新稳定版只有一个符合大小限制的已上传 ZIP。
 
 启用仓库 Issues。`discover.yml` 每 6 小时检查 `main` 上 `automatic`、`assisted` 的 GitHub 来源，也可手动运行。只读取公开仓库和最新稳定 Release 元数据，按 `sync.assetPattern`（区分大小写的 glob）筛选唯一合规 ZIP。已投稿或已发布的附件跳过；机器人按注册 ID、仓库 ID、附件 ID 创建候选 Issue，已关闭的候选不重开。运行日志按来源记录检查结果；上游失败不影响其他来源，失败任务由 Actions 通知。核实授权及附件身份后单独发起投稿；Issue 不能触发下载、审批或发布。
 

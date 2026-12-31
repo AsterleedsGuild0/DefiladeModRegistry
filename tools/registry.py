@@ -54,40 +54,70 @@ def rotate(old, new):
     (new / 'root.json').write_bytes(replacement.to_bytes())
 
 
-def verify(anchor, site, minimum=1):
+def verified_metadata(anchor, load, minimum=1, check_manifest=None):
     trusted = TrustedMetadataSet(anchor.read_bytes(), EnvelopeType.METADATA)
-    meta = site / 'metadata'
-    trusted.update_timestamp((meta / 'timestamp.json').read_bytes())
-    trusted.update_snapshot((meta / 'snapshot.json').read_bytes())
-    trusted.update_targets((meta / 'targets.json').read_bytes())
-    data = (site / 'targets/index.json').read_bytes()
+    trusted.update_timestamp(load('metadata/timestamp.json'))
+    trusted.update_snapshot(load('metadata/snapshot.json'))
+    trusted.update_targets(load('metadata/targets.json'))
+    data = load('targets/index.json')
     trusted.targets.targets['index.json'].verify_length_and_hashes(data)
     index = validate('index', decode(data))
     rev = index['revision']
-    require(rev >= minimum and rev == trusted.targets.version and datetime.fromisoformat(index['expiresAt']) > datetime.now(UTC), 'expired or stale index')
+    require(rev >= minimum and rev == trusted.targets.version == trusted.snapshot.version == trusted.timestamp.version
+            and datetime.fromisoformat(index['expiresAt']) > datetime.now(UTC), 'expired or stale index')
 
     def referenced(base, ref, expected, kind):
         require(ref['path'] == expected, 'cross-snapshot reference')
-        raw = (base / expected).read_bytes()
+        raw = load(base + expected)
         require(len(raw) == ref['size'] and hashlib.sha256(raw).hexdigest() == ref['sha256'], 'snapshot mismatch')
         return validate(kind, decode(raw))
 
     folder = f'snapshots/{rev}'
-    catalog = referenced(site, index['catalog'], folder + '/catalog.json', 'catalog')
+    catalog = referenced('', index['catalog'], folder + '/catalog.json', 'catalog')
     require(catalog['revision'] == rev, 'revision mismatch')
     for m in catalog['mods']:
-        manifest = referenced(site / folder, m['manifest'], 'mods/' + m['modId'] + '.json', 'manifest')
+        manifest = referenced(folder + '/', m['manifest'], 'mods/' + m['modId'] + '.json', 'manifest')
         require(all(m[k] == manifest[k] for k in ('modId', 'pluginId', 'loader')), 'manifest mismatch')
+        if check_manifest:
+            check_manifest(manifest)
+    return index, catalog
+
+
+def verify(anchor, site, minimum=1):
+    def check_manifest(manifest):
         for release in manifest['releases']:
             if release['available']:
                 a = release['artifacts'][0]
                 h = a['sha256']
                 with (site / 'blobs/sha256' / h[:2] / (h + '.zip')).open('rb') as f:
                     require(hashlib.file_digest(f, 'sha256').hexdigest() == h and f.tell() == a['size'], 'blob mismatch')
-    return index
+    return verified_metadata(anchor, lambda path: (site / path).read_bytes(), minimum, check_manifest)[0]
 
 
-def publish(home, base, packages, output, revision=None):
+def sign_site(home, site, rev, expires, review=None):
+    meta = site / 'metadata'
+    meta.mkdir()
+    anchor = home / 'root.json'
+    root = Metadata.from_bytes(anchor.read_bytes()).signed
+    require(root.expires > expires, 'rotate the signing root before issuing this snapshot')
+    (meta / f'{root.version}.root.json').write_bytes(anchor.read_bytes())
+
+    def emit(role, body):
+        key = load_pem_private_key((home / (role + '.pem')).read_bytes(), None)
+        raw = signed(body, CryptoSigner(key))
+        (meta / (role + '.json')).write_bytes(raw)
+        return MetaFile.from_data(rev, raw, ['sha256'])
+
+    target = TargetFile.from_data('index.json', (site / 'targets/index.json').read_bytes(), ['sha256'])
+    targets = emit('targets', Targets(version=rev, expires=expires, targets={'index.json': target}))
+    snapshot = emit('snapshot', Snapshot(version=rev, expires=expires, meta={'targets.json': targets}))
+    fields = {'rootVersion': root.version}
+    if review:
+        fields['review'] = review
+    emit('timestamp', Timestamp(version=rev, expires=expires, snapshot_meta=snapshot, unrecognized_fields=fields))
+
+
+def publish(home, base, packages, output, revision=None, review=None):
     require(not home.resolve().is_relative_to(output.resolve()) and not output.resolve().is_relative_to(home.resolve()), 'keys and output must be separate')
     output.mkdir(parents=True, exist_ok=True)
     lock = output / '.publishing'
@@ -100,23 +130,8 @@ def publish(home, base, packages, output, revision=None):
         with TemporaryDirectory(dir=output) as temp:
             site = Path(temp) / 'site'
             build(base, packages, site, rev, expires)
-            meta = site / 'metadata'
-            meta.mkdir()
-            anchor = home / 'root.json'
-            root_version = Metadata.from_bytes(anchor.read_bytes()).signed.version
-            (meta / f'{root_version}.root.json').write_bytes(anchor.read_bytes())
-
-            def emit(role, body):
-                key = load_pem_private_key((home / (role + '.pem')).read_bytes(), None)
-                raw = signed(body, CryptoSigner(key))
-                (meta / (role + '.json')).write_bytes(raw)
-                return MetaFile.from_data(rev, raw, ['sha256'])
-
-            target = TargetFile.from_data('index.json', (site / 'targets/index.json').read_bytes(), ['sha256'])
-            targets = emit('targets', Targets(version=rev, expires=expires, targets={'index.json': target}))
-            snapshot = emit('snapshot', Snapshot(version=rev, expires=expires, meta={'targets.json': targets}))
-            emit('timestamp', Timestamp(version=rev, expires=expires, snapshot_meta=snapshot, unrecognized_fields={'rootVersion': root_version}))
-            index = verify(anchor, site, rev)
+            sign_site(home, site, rev, expires, review)
+            index = verify(home / 'root.json', site, rev)
             site.rename(output / str(rev))
             return index
     finally:

@@ -1,0 +1,46 @@
+name: Renew published registry metadata
+on:
+  schedule:
+    - cron: '23 1,13 * * *'
+  workflow_dispatch:
+    inputs:
+      environment:
+        type: choice
+        required: true
+        options: [test, production]
+permissions:
+  contents: read
+jobs:
+  renew:
+    if: github.ref == 'refs/heads/main' && (github.event_name == 'workflow_dispatch' || vars.R2_RENEW_SCHEDULE == 'true')
+    strategy:
+      fail-fast: false
+      matrix:
+        target: ${{ fromJSON(github.event_name == 'schedule' && '["test","production"]' || format('["{0}"]', inputs.environment)) }}
+    environment: renew-${{ matrix.target }}
+    concurrency:
+      group: registry-${{ matrix.target }}
+      queue: max
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        id: checkout
+        if: vars.R2_RENEW_ENABLED == 'true' && (matrix.target == 'test' || vars.M3_RELEASE_APPROVED == 'true')
+        with:
+          persist-credentials: false
+      - if: steps.checkout.outcome == 'success'
+        run: |
+          python3 -m pip install --user uv==0.14.0
+          uv sync --locked
+      - if: steps.checkout.outcome == 'success'
+        run: uv run --locked --offline python -m tools.r2 --renew
+        env:
+          R2_ACCOUNT_ID: ${{ vars.R2_ACCOUNT_ID }}
+          R2_REGISTRY_BUCKET: ${{ vars.R2_REGISTRY_BUCKET }}
+          R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+          TUF_ROOT_B64: ${{ vars.TUF_ROOT_B64 }}
+          TUF_TARGETS_B64: ${{ secrets.TUF_TARGETS_B64 }}
+          TUF_SNAPSHOT_B64: ${{ secrets.TUF_SNAPSHOT_B64 }}
+          TUF_TIMESTAMP_B64: ${{ secrets.TUF_TIMESTAMP_B64 }}

@@ -135,6 +135,12 @@ M0 选用标准 TUF Metadata 信封（Ed25519），不叠加自定义签名，�
 
 必须交付离线根授权、轮换与撤销、过期续签、断代恢复流程及跨语言正反测试向量。续签分配新 revision。客户端核验及安装状态见 [06](06-manager-integration.md)。
 
+### 已发布快照续签
+
+首次发布后配置 `renew-test`、`renew-production`，仅允许受保护的 `main` 运行。各环境使用当前 `TUF_ROOT_B64`、`R2_ACCOUNT_ID`、`R2_REGISTRY_BUCKET`，以及对应的 `TUF_TARGETS_B64`、`TUF_SNAPSHOT_B64`、`TUF_TIMESTAMP_B64` 和目录桶专用 `R2_ACCESS_KEY_ID`、`R2_SECRET_ACCESS_KEY`。不提供根私钥、暂存桶或安装包桶权限。续签环境持有在线签名权，须限制工作流修改和执行权限。
+
+先设环境变量 `R2_RENEW_ENABLED=true`，生产另要求 `M3_RELEASE_APPROVED=true`。手动运行 **Renew published registry metadata**，确认成功后设置仓库变量 `R2_RENEW_SCHEDULE=true`。每日 UTC 01:23、13:23 校验线上签名链、目录及清单。剩余期限不超过 3 天时续签 7 天，跳过所有已占用修订号，只更新修订与时效相关字段。不会引入 Git 中未发布的更改，也不重新镜像 ZIP。监控任务失败；若已过期、根即将到期或验证失败，须按 M3 核对、轮换或人工重新审批发布，不绕过验签。
+
 ## 7. M2 测试分发
 
 在 Registry 仓库建立 GitHub Environments `test`、`production`，各自使用独立桶和密钥，仅允许受保护 main，要求维护者审批。M2 只使用 test。生产任务另受仓库变量 `M3_RELEASE_APPROVED` 门禁，完成 M3 审核与恢复演练前不要设置。不要在 PR 工作流提供以下凭证。

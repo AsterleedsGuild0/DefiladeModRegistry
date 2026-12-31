@@ -1,6 +1,7 @@
 import { Octokit } from "@octokit/rest";
 import { createAppAuth } from "@octokit/auth-app";
 import { parse } from "yaml";
+import { minimatch } from "minimatch";
 import { z } from "zod";
 import {
   env,
@@ -10,7 +11,7 @@ import {
   type Actor,
   type metadata,
 } from "./policy";
-import { digest, type Job } from "./store";
+import { digest, transition, type Job } from "./store";
 
 const project = { owner: "AsterleedsGuild0", repo: "DefiladeModRegistry" };
 export const projectURL = `https://github.com/${project.owner}/${project.repo}`;
@@ -29,7 +30,38 @@ function app(prefix = "SUBMISSION") {
     log: { debug() {}, info() {}, warn() {}, error() {} },
   });
 }
-export async function discover(input: string) {
+export function selectAsset<
+  T extends { name: string; state: string; size: number; id: number },
+>(
+  release: { draft: boolean; prerelease: boolean; assets: T[] },
+  pattern = "*",
+) {
+  insist(!release.draft && !release.prerelease, 400, "release", "请选择稳定版");
+  const files = release.assets.filter(
+    (a) =>
+      /^[\w.-]+\.zip$/i.test(a.name) &&
+      a.state === "uploaded" &&
+      a.size > 0 &&
+      a.size <= MAX &&
+      minimatch(a.name, pattern, {
+        dot: true,
+        nobrace: true,
+        noext: true,
+        nonegate: true,
+        nocomment: true,
+        platform: "linux",
+      }),
+  );
+  insist(
+    files.length === 1 && Number.isSafeInteger(files[0].id) && files[0].id > 0,
+    400,
+    "asset",
+    "最新稳定版需有唯一匹配的 ZIP 附件，请核对附件规则或改为本地上传",
+  );
+  return files[0];
+}
+
+export async function discover(input: string, pattern?: string) {
   const coords = githubRepo(input);
   const client = new Octokit({ request: { timeout: 10000 } });
   const repo = (await client.repos.get(coords)).data;
@@ -40,20 +72,7 @@ export async function discover(input: string) {
     "需要可访问的公开仓库",
   );
   const release = (await client.repos.getLatestRelease(coords)).data;
-  const files = release.assets.filter(
-    (a) =>
-      /^[\w.-]+\.zip$/i.test(a.name) &&
-      a.size > 0 &&
-      a.size <= MAX &&
-      a.state === "uploaded",
-  );
-  insist(
-    files.length === 1,
-    400,
-    "asset",
-    "最新稳定版需要唯一 ZIP 附件；也可以改为本地上传",
-  );
-  const file = files[0];
+  const file = selectAsset(release, pattern);
   return {
     type: "github",
     repositoryId: repo.id,
@@ -120,13 +139,12 @@ async function propose(
   client: Octokit,
   head: string,
   baseTree: string,
-  id: string,
+  draft: Job,
   path: string,
   content: unknown,
   title: string,
   body: string,
 ) {
-  const ref = "portal/" + id;
   const tree = (
     await client.git.createTree({
       ...project,
@@ -149,25 +167,117 @@ async function propose(
       message: title,
     })
   ).data;
-  await client.git.createRef({
-    ...project,
-    ref: "refs/heads/" + ref,
-    sha: commit.sha,
+  // Persist the exact commit before any visible ref or PR can be created.
+  const pending = await transition(draft, "proposing", {
+    ...draft.data,
+    commit: commit.sha,
+    title,
+    body,
   });
-  const pr = (
-    await client.pulls.create({
+  return resumeProposal(pending, client);
+}
+
+function proposalClient(job: Job) {
+  return app(job.kind === "revoke" ? "TASK" : "SUBMISSION");
+}
+type Pull = {
+  number: number;
+  html_url: string;
+  state: string;
+  merged_at: string | null;
+  head: { sha: string };
+};
+export async function recordPull(job: Job, pr: Pull) {
+  insist(
+    pr.head.sha === job.data.commit,
+    409,
+    "changed",
+    "PR 提交已发生变化，请联系维护者",
+  );
+  const status = pr.merged_at
+    ? "merged"
+    : pr.state === "closed"
+      ? "rejected"
+      : job.kind === "revoke"
+        ? "requested"
+        : "review";
+  const { title, body, ...data } = job.data;
+  return transition(job, status, { ...data, url: pr.html_url, pr: pr.number });
+}
+
+async function findPull(client: Octokit, job: Job) {
+  const { data } = await client.pulls.list({
+    ...project,
+    state: "all",
+    base: "main",
+    head: `${project.owner}:portal/${job.id}`,
+  });
+  insist(data.length <= 1, 409, "ambiguous", "存在多个关联 PR，请联系维护者");
+  return data[0];
+}
+
+export async function resumeProposal(job: Job, client = proposalClient(job)) {
+  insist(job.status === "proposing", 409, "state", "不是待恢复的投稿");
+  const previous = await findPull(client, job);
+  if (previous) return recordPull(job, previous);
+  const ref = "portal/" + job.id;
+  const { data: refs } = await client.git.listMatchingRefs({
+    ...project,
+    ref: "heads/" + ref,
+  });
+  const branch = refs.find((r) => r.ref === "refs/heads/" + ref);
+  if (branch) {
+    insist(
+      branch.object.sha === job.data.commit,
+      409,
+      "changed",
+      "投稿分支已变更",
+    );
+  } else {
+    await client.git.createRef({
       ...project,
-      head: ref,
-      base: "main",
-      title,
-      body,
-    })
-  ).data;
-  return { url: pr.html_url, pr: pr.number, commit: commit.sha };
+      ref: "refs/heads/" + ref,
+      sha: String(job.data.commit),
+    });
+  }
+  const { data: pr } = await client.pulls.create({
+    ...project,
+    head: ref,
+    base: "main",
+    title: String(job.data.title),
+    body: String(job.data.body),
+  });
+  return recordPull(job, pr);
+}
+
+export async function reconcile(job: Job) {
+  if (job.status === "proposing") {
+    const pr = await findPull(proposalClient(job), job);
+    return pr ? recordPull(job, pr) : job;
+  }
+  if (job.status === "creating" && Date.now() - job.created > 120000)
+    return transition(job, "failed");
+  if (
+    !job.data.pr ||
+    !["review", "approved", "requested", "reviewing"].includes(job.status)
+  )
+    return job;
+  const client = proposalClient(job);
+  const { data: pr } = await client.pulls.get({
+    ...project,
+    pull_number: Number(job.data.pr),
+  });
+  if (pr.state === "closed") return recordPull(job, pr);
+  if (
+    job.status === "reviewing" &&
+    Date.now() - Number(job.data.reviewStarted ?? 0) >= 120000
+  )
+    return transition(job, "review");
+  return job;
 }
 export async function submitPR(
   user: Actor,
-  id: string,
+  draft: Job,
   meta: z.infer<typeof metadata>,
   candidate: Job,
 ) {
@@ -240,7 +350,7 @@ export async function submitPR(
     client,
     head,
     baseTree,
-    id,
+    draft,
     path,
     { ...record, ...meta, submission: evidence },
     `投稿：${meta.modId} ${d.version}`,
@@ -265,7 +375,7 @@ export async function reviewPR(j: Job, approve: boolean, actor: string) {
   if (!approve)
     await client.pulls.update({ ...project, pull_number, state: "closed" });
 }
-export async function syncRepo(mid: string) {
+export async function syncRepo(mid: string, input?: string) {
   const client = app(),
     { tree } = await branch(client);
   const record = tree.find(
@@ -280,7 +390,10 @@ export async function syncRepo(mid: string) {
     maxAliasCount: 0,
   });
   insist(previous.sync.mode !== "disabled", 409, "disabled", "同步已停用");
-  const source = await discover(previous.source.url);
+  const source = await discover(
+    input ?? previous.source.url,
+    previous.sync.assetPattern,
+  );
   insist(
     source.repositoryId === previous.source.repositoryId,
     409,
@@ -289,15 +402,15 @@ export async function syncRepo(mid: string) {
   );
   return source;
 }
-export async function revokePR(id: string, record: unknown) {
+export async function revokePR(draft: Job, record: unknown) {
   const client = app("TASK"),
     { head, baseTree } = await branch(client);
   return propose(
     client,
     head,
     baseTree,
-    id,
-    `registry/revocations/${id}.json`,
+    draft,
+    `registry/revocations/${draft.id}.json`,
     record,
     "请求撤销社区发布",
     "撤销申请，须维护者核验后合并并按 M3 发布。",

@@ -1,11 +1,11 @@
 import test, { before, after } from "node:test";
-import { readFileSync } from "node:fs";
+import { readFileSync, readdirSync } from "node:fs";
 import { getPlatformProxy } from "wrangler";
 import assert from "node:assert/strict";
 import { generateKeyPairSync, sign, randomUUID } from "node:crypto";
 import { db, start, getJob, transition, once } from "../lib/store";
 import { actor, admin, checkWrite, githubRepo, MAX } from "../lib/policy";
-import { assertAuthor } from "../lib/github";
+import { assertAuthor, recordPull, selectAsset } from "../lib/github";
 import { discoverNexus, nexusSource, nexusMetadata } from "../lib/nexus";
 import { verifiedResult, enqueue, signUpload, refresh } from "../lib/objects";
 
@@ -18,7 +18,10 @@ before(async () => {
     envFiles: [],
   });
   Reflect.set(globalThis, context, platform);
-  await db().exec(readFileSync("migrations/0001_portal.sql", "utf8").trim());
+  for (const file of readdirSync("migrations")
+    .filter((f) => f.endsWith(".sql"))
+    .sort())
+    await db().exec(readFileSync("migrations/" + file, "utf8").trim());
 });
 process.env.PORTAL_ADMIN_IDS = "3";
 const user = actor("1", Date.now()),
@@ -73,6 +76,40 @@ test("identical writes are replayed, changed payloads conflict and keys are user
   await assert.rejects(write(other, "b"), /重复/);
   assert.equal((await write(user)).counter, 2);
 });
+test("failed claims retry on the same job and stale writers cannot overwrite a takeover", async () => {
+  const key = randomUUID();
+  const claim = (run: (id: string) => Promise<unknown>) =>
+    once(user, "retry", key, "payload", run);
+  let first = "";
+  await assert.rejects(
+    claim(async (id) => {
+      first = id;
+      throw Error("upstream unavailable");
+    }),
+    /unavailable/,
+  );
+  await assert.rejects(
+    once(user, "retry", key, "other", async () => 0),
+    /内容不同/,
+  );
+  await assert.rejects(
+    claim(async (id) => {
+      assert.equal(id, first);
+      await assert.rejects(
+        claim(async () => 0),
+        /仍在处理/,
+      );
+      await db()
+        .prepare("UPDATE requests SET deadline=0 WHERE nonce=?")
+        .bind(key)
+        .run();
+      assert.equal(await claim(async (newId) => newId), first);
+      return "stale";
+    }),
+    /接管/,
+  );
+  assert.equal(await claim(async () => "wrong"), first);
+});
 test("D1 serializes simultaneous reservations and duplicate submissions", async () => {
   const author = actor("4", Date.now());
   const uploads = await Promise.allSettled(
@@ -88,9 +125,92 @@ test("D1 serializes simultaneous reservations and duplicate submissions", async 
   await transition(draft, "failed");
   assert.equal((await submit("first")).status, "creating");
 });
+test("a queued job has its own deadline and scanner time starts at the R2 signal", async () => {
+  const author = actor("17", Date.now());
+  const queued = await start(author, "github", "queued", {
+    queuedAt: Date.now() - 2 * 3600000,
+  });
+  assert.equal((await refresh(queued)).status, "queued");
+  await platform.env.INTAKE.put(`started/${queued.id}`, "started");
+  const scanning = await refresh(queued);
+  assert.equal(scanning.status, "scanning");
+  const stalled = await start(author, "github", "scanning", {
+    startedAt: Date.now() - 3600000,
+  });
+  assert.equal((await refresh(stalled)).status, "failed");
+  const lost = await start(author, "github", "queued", {
+    queuedAt: Date.now() - 4 * 86400000,
+  });
+  assert.equal((await refresh(lost)).status, "failed");
+});
+
+test("same candidate resumes its pinned PR and reconciles closure without another submission", async () => {
+  const author = actor("18", Date.now());
+  const submit = () =>
+    start(
+      author,
+      "submission",
+      "creating",
+      { modId: "resume.demo" },
+      0,
+      "scan-18",
+    );
+  const first = await submit();
+  await transition(first, "proposing", { ...first.data, commit: "abc" });
+  const retry = await submit();
+  assert.equal(retry.id, first.id);
+  const pull = {
+    number: 19,
+    html_url: "https://github.com/org/repo/pull/19",
+    state: "open",
+    merged_at: null,
+    head: { sha: "abc" },
+  };
+  await assert.rejects(
+    recordPull(retry, { ...pull, head: { sha: "changed" } }),
+    /变化/,
+  );
+  const saved = await recordPull(retry, pull);
+  assert.equal(saved.status, "review");
+  assert.equal((await submit()).data.pr, 19);
+  assert.equal(
+    (
+      await recordPull(saved, {
+        ...pull,
+        state: "closed",
+        merged_at: "2026-12-01",
+      })
+    ).status,
+    "merged",
+  );
+});
+
+test("registered asset glob selects one stable uploaded ZIP, not symbols or oversized files", () => {
+  const zip = { name: "mod-win.zip", id: 9, size: MAX, state: "uploaded" };
+  const release = {
+    draft: false,
+    prerelease: false,
+    assets: [zip, { ...zip, id: 10, name: "symbols.zip" }],
+  };
+  assert.equal(selectAsset(release, "mod-*.zip").id, 9);
+  assert.throws(() => selectAsset(release), /唯一/);
+  assert.throws(() => selectAsset(release, "MOD-*.zip"), /唯一/);
+  assert.throws(
+    () => selectAsset({ ...release, prerelease: true }, "mod-*.zip"),
+    /稳定版/,
+  );
+  assert.throws(
+    () => selectAsset({ ...release, assets: [{ ...zip, size: MAX + 1 }] }),
+    /唯一/,
+  );
+  assert.throws(
+    () => selectAsset({ ...release, assets: [{ ...zip, state: "new" }] }),
+    /唯一/,
+  );
+});
 test("expired candidates cannot be submitted, active reviews keep their status", async () => {
   const author = actor("7", Date.now());
-  for (const status of ["ready", "scanning", "review"]) {
+  for (const status of ["ready", "review"]) {
     const job = await start(
       author,
       status === "review" ? "submission" : "github",

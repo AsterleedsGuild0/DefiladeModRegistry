@@ -6,6 +6,14 @@ import type { Job } from "@/lib/store";
 import { MAX } from "@/lib/policy";
 
 async function request(path: string, body?: unknown) {
+  const payload = body ? JSON.stringify(body) : undefined;
+  const retryKey = "portal:retry:" + path;
+  const saved = payload && sessionStorage.getItem(retryKey);
+  const previous = saved ? JSON.parse(saved) : null;
+  const nonce =
+    previous?.payload === payload ? previous?.nonce : crypto.randomUUID();
+  if (payload)
+    sessionStorage.setItem(retryKey, JSON.stringify({ payload, nonce }));
   const response = await fetch(
     "/api/" + path,
     body
@@ -13,13 +21,19 @@ async function request(path: string, body?: unknown) {
           method: "POST",
           headers: {
             "Content-Type": "application/json",
-            "Idempotency-Key": crypto.randomUUID(),
+            "Idempotency-Key": nonce,
           },
-          body: JSON.stringify(body),
+          body: payload,
         }
       : { cache: "no-store" },
   );
   const result = await response.json();
+  if (
+    payload &&
+    (response.ok || response.status < 500) &&
+    sessionStorage.getItem(retryKey) === JSON.stringify({ payload, nonce })
+  )
+    sessionStorage.removeItem(retryKey);
   if (!response.ok) throw Error(result.message || "请求失败");
   return result;
 }
@@ -35,6 +49,30 @@ function Pending({ message }: { message: string }) {
 }
 function ErrorNote({ message }: { message: string }) {
   return message ? <p role="alert">{message}</p> : null;
+}
+export function Resume({ id }: { id: string }) {
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const router = useRouter();
+  async function resume() {
+    setBusy(true);
+    try {
+      await request(`proposals/${id}/resume`, {});
+      router.refresh();
+    } catch (e) {
+      setError(reason(e));
+    } finally {
+      setBusy(false);
+    }
+  }
+  return (
+    <>
+      <button disabled={busy} onClick={resume}>
+        核对并继续创建 PR
+      </button>
+      <ErrorNote message={error} />
+    </>
+  );
 }
 export function Submit({ initial }: { initial?: Job }) {
   const [source, setSource] = useState("github"),
@@ -57,8 +95,13 @@ export function Submit({ initial }: { initial?: Job }) {
           setBusy("");
           return;
         }
-        if (result.status !== "scanning")
+        if (!["queued", "scanning"].includes(result.status))
           throw Error("任务未通过检查。请核对安装包结构或联系维护者。");
+        setBusy(
+          result.status === "queued"
+            ? "等待扫描资源，可从「我的投稿」查看进度。"
+            : "正在隔离扫描，离开页面后可从「我的投稿」继续。",
+        );
         delay = Math.min(delay * 1.6, 30000);
         timer = window.setTimeout(poll, delay);
       } catch (e) {
@@ -124,8 +167,13 @@ export function Submit({ initial }: { initial?: Job }) {
         setId((await request("uploads/" + uploadId + "/complete", {})).jobId);
       } else {
         setId(
-          (await request("discover", { type: "github", url: form.get("url") }))
-            .jobId,
+          (
+            await request("discover", {
+              type: "github",
+              url: form.get("url"),
+              modId: form.get("registeredId") || undefined,
+            })
+          ).jobId,
         );
       }
     } catch (e) {
@@ -228,13 +276,20 @@ export function Submit({ initial }: { initial?: Job }) {
                 <input name="file" type="file" required accept=".zip" />
               </label>
             ) : (
-              <label>
-                GitHub 公开仓库
-                <input name="url" placeholder="owner/repository" required />
-                <small>
-                  读取最新稳定版中唯一的 ZIP 附件，不使用源码压缩包。
-                </small>
-              </label>
+              <>
+                <label>
+                  GitHub 公开仓库
+                  <input name="url" placeholder="owner/repository" required />
+                </label>
+                <label>
+                  已登记的模组 ID（选填）
+                  <input name="registeredId" placeholder="community.example" />
+                  <small>
+                    更新已有模组时可按登记规则筛选附件。新模组需要唯一的稳定版
+                    ZIP。
+                  </small>
+                </label>
+              </>
             )}
             <button disabled={!!busy}>检查并扫描</button>
           </form>
@@ -264,6 +319,7 @@ export function Submit({ initial }: { initial?: Job }) {
               name="modId"
               required
               pattern="[a-z0-9][a-z0-9.\-]{1,126}[a-z0-9]"
+              defaultValue={String(d.modId || "")}
               placeholder="community.example"
             />
             <small>更新已有模组时填原注册 ID，不是游戏插件 ID。</small>

@@ -5,7 +5,7 @@ import { viewer, configured, signIn } from "@/auth";
 import { Fault } from "@/lib/policy";
 import { getJob, jobs, usage, type Job } from "@/lib/store";
 import { refresh } from "@/lib/objects";
-import { Submit, Maintain } from "../forms";
+import { Submit, Maintain, Resume } from "../forms";
 
 const titles: Record<string, string> = {
   submit: "提交模组",
@@ -25,6 +25,9 @@ const kinds: Record<string, string> = {
 };
 const states: Record<string, string> = {
   creating: "正在创建",
+  proposing: "等待确认 PR",
+  merged: "已合并",
+  queued: "等待扫描资源",
   pending: "已排队",
   uploading: "等待上传",
   metadata: "来源已登记",
@@ -158,7 +161,10 @@ export default async function Panel({
                 ) : null,
               )}
             </dl>
-            {j.status === "scanning" && (
+            {j.status === "proposing" && j.owner === user.id && (
+              <Resume id={j.id} />
+            )}
+            {["queued", "scanning"].includes(j.status) && (
               <Link href={"/submissions/" + j.id}>刷新任务状态</Link>
             )}
             {["failed", "expired"].includes(j.status) && (
@@ -189,7 +195,7 @@ export default async function Panel({
         if (
           job &&
           (!["github", "upload"].includes(job.kind) ||
-            !["ready", "scanning"].includes(job.status))
+            !["ready", "queued", "scanning"].includes(job.status))
         )
           notFound();
         content = <Submit initial={job} />;
