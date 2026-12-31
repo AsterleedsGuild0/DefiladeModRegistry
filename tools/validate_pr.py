@@ -1,0 +1,27 @@
+import subprocess
+import sys
+from pathlib import Path
+
+from .catalog import records
+from .inspectors import require
+
+
+def check(candidate, changes):
+    base = candidate / 'registry'
+    require(not base.is_symlink(), 'registry link forbidden')
+    require(changes, 'no submission')
+    for change in changes:
+        path = Path(change)
+        require(len(path.parts) == 4 and path.parts[:2] == ('registry', 'sources') and path.suffix in ('.json', '.yaml'), 'only source submissions allowed')
+        require((candidate / path).is_file(), 'source removal requires maintenance review')
+    sources, _, _ = records(base)
+    if Path('registry').exists():
+        old, _, _ = records(Path('registry'))
+        for mid, s in old.items():
+            require(mid in sources and all(s[k] == sources[mid][k] for k in ('pluginId', 'loader', 'ownerGithubIds', 'permissionRef')), 'identity change requires maintenance review')
+
+
+if __name__ == '__main__':
+    repo = Path(sys.argv[1])
+    diff = subprocess.check_output(['git', '-C', str(repo), 'diff', '--no-renames', '--name-only', '-z', 'HEAD^1', 'HEAD'])
+    check(repo, diff.decode().rstrip('\0').split('\0'))

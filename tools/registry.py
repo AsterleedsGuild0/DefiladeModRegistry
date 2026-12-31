@@ -1,0 +1,131 @@
+import argparse
+import hashlib
+import json
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from zipfile import BadZipFile
+
+import yaml
+from cryptography.hazmat.primitives.serialization import load_pem_private_key
+from jsonschema import ValidationError
+from securesystemslib.signer import CryptoSigner
+from tuf.api import exceptions
+from tuf.api.metadata import Metadata, Root, Targets, Snapshot, Timestamp, MetaFile, TargetFile
+from tuf.ngclient._internal.trusted_metadata_set import TrustedMetadataSet
+from tuf.ngclient.config import EnvelopeType
+
+from .catalog import build, read_record, records, validate
+from .inspectors import decode, inspect_package, require
+
+
+def signed(body, signer):
+    md = Metadata(body)
+    md.sign(signer)
+    return md.to_bytes()
+
+
+def init(home):
+    home.mkdir(mode=0o700, parents=True, exist_ok=False)
+    root = Root(expires=datetime.now(UTC) + timedelta(days=365), consistent_snapshot=False)
+    for role in ('root', 'targets', 'snapshot', 'timestamp'):
+        key = CryptoSigner.generate_ed25519()
+        root.add_key(key.public_key, role)
+        file = home / (role + '.pem')
+        file.touch(mode=0o600, exist_ok=False)
+        file.write_bytes(key.private_bytes)
+        if role == 'root':
+            offline = key
+    (home / 'root.json').write_bytes(signed(root, offline))
+
+
+def verify(anchor, site, minimum=1):
+    trusted = TrustedMetadataSet(anchor.read_bytes(), EnvelopeType.METADATA)
+    meta = site / 'metadata'
+    trusted.update_timestamp((meta / 'timestamp.json').read_bytes())
+    trusted.update_snapshot((meta / 'snapshot.json').read_bytes())
+    trusted.update_targets((meta / 'targets.json').read_bytes())
+    data = (site / 'targets/index.json').read_bytes()
+    trusted.targets.targets['index.json'].verify_length_and_hashes(data)
+    index = validate('index', decode(data))
+    rev = index['revision']
+    require(rev >= minimum and rev == trusted.targets.version and datetime.fromisoformat(index['expiresAt']) > datetime.now(UTC), 'expired or stale index')
+
+    def referenced(base, ref, expected, kind):
+        require(ref['path'] == expected, 'cross-snapshot reference')
+        raw = (base / expected).read_bytes()
+        require(len(raw) == ref['size'] and hashlib.sha256(raw).hexdigest() == ref['sha256'], 'snapshot mismatch')
+        return validate(kind, decode(raw))
+
+    folder = f'snapshots/{rev}'
+    catalog = referenced(site, index['catalog'], folder + '/catalog.json', 'catalog')
+    require(catalog['revision'] == rev, 'revision mismatch')
+    for m in catalog['mods']:
+        manifest = referenced(site / folder, m['manifest'], 'mods/' + m['modId'] + '.json', 'manifest')
+        require(all(m[k] == manifest[k] for k in ('modId', 'pluginId', 'loader')), 'manifest mismatch')
+        for release in manifest['releases']:
+            if release['available']:
+                a = release['artifacts'][0]
+                h = a['sha256']
+                with (site / 'blobs/sha256' / h[:2] / (h + '.zip')).open('rb') as f:
+                    require(hashlib.file_digest(f, 'sha256').hexdigest() == h and f.tell() == a['size'], 'blob mismatch')
+    return index
+
+
+def publish(home, base, packages, output):
+    require(not home.resolve().is_relative_to(output.resolve()) and not output.resolve().is_relative_to(home.resolve()), 'keys and output must be separate')
+    output.mkdir(parents=True, exist_ok=True)
+    lock = output / '.publishing'
+    lock.mkdir()
+    try:
+        rev = max((int(p.name) for p in output.iterdir() if p.is_dir() and p.name.isdecimal()), default=0) + 1
+        expires = datetime.now(UTC).replace(microsecond=0) + timedelta(days=7)
+        with TemporaryDirectory(dir=output) as temp:
+            site = Path(temp) / 'site'
+            build(base, packages, site, rev, expires)
+            meta = site / 'metadata'
+            meta.mkdir()
+            anchor = home / 'root.json'
+            (meta / '1.root.json').write_bytes(anchor.read_bytes())
+
+            def emit(role, body):
+                key = load_pem_private_key((home / (role + '.pem')).read_bytes(), None)
+                raw = signed(body, CryptoSigner(key))
+                (meta / (role + '.json')).write_bytes(raw)
+                return MetaFile.from_data(rev, raw, ['sha256'])
+
+            target = TargetFile.from_data('index.json', (site / 'targets/index.json').read_bytes(), ['sha256'])
+            targets = emit('targets', Targets(version=rev, expires=expires, targets={'index.json': target}))
+            snapshot = emit('snapshot', Snapshot(version=rev, expires=expires, meta={'targets.json': targets}))
+            emit('timestamp', Timestamp(version=rev, expires=expires, snapshot_meta=snapshot))
+            index = verify(anchor, site, rev)
+            site.rename(output / str(rev))
+            return index
+    finally:
+        lock.rmdir()
+
+
+def main():
+    parser = argparse.ArgumentParser(description='Defilade local test registry')
+    commands = parser.add_subparsers(dest='command', required=True)
+    for name, fields in {'init': 'keys', 'inspect': 'zip', 'validate': 'registry', 'author': 'file', 'publish': 'keys registry packages output', 'verify': 'anchor site'}.items():
+        command = commands.add_parser(name)
+        for field in fields.split():
+            command.add_argument(field, type=Path)
+        if name == 'verify':
+            command.add_argument('--minimum', type=int, default=1)
+    args = parser.parse_args()
+    try:
+        match args.command:
+            case 'init': init(args.keys)
+            case 'inspect': print(json.dumps(inspect_package(args.zip)))
+            case 'validate': records(args.registry)
+            case 'author': read_record(args.file, 'author')
+            case 'publish': print(json.dumps(publish(args.keys, args.registry, args.packages, args.output)))
+            case 'verify': print(json.dumps(verify(args.anchor, args.site, args.minimum)))
+    except (ValueError, OSError, ValidationError, BadZipFile, yaml.YAMLError, exceptions.RepositoryError) as error:
+        parser.error(str(error))
+
+
+if __name__ == '__main__':
+    main()

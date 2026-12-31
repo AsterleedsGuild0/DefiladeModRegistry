@@ -1,0 +1,52 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$defs": {
+    "id": {"type":"string","pattern":"^[a-z0-9][a-z0-9.-]{1,126}[a-z0-9]$"},
+    "token": {"type":"string","pattern":"^[a-zA-Z0-9_-]{1,80}$"},
+    "text": {"type":"string","minLength":1,"maxLength":4096},
+    "positive": {"type":"integer","minimum":1,"maximum":9007199254740991},
+    "hash": {"type":"string","pattern":"^[a-f0-9]{64}$"},
+    "version": {"type":"string","pattern":"^v(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)$"},
+    "identity": {
+      "type":"object","required":["pluginId","loader"],
+      "properties":{"schemaVersion":{"const":1},"modId":{"$ref":"#/$defs/id"},"loader":{"enum":["dfl","se"]},"pluginId":{"type":"string","pattern":"^[a-zA-Z0-9_-][a-zA-Z0-9_.-]{0,79}$"}},
+      "if":{"properties":{"loader":{"const":"dfl"}}},"then":{"properties":{"pluginId":{"pattern":"^[a-z0-9_-]{1,80}$"}}}
+    },
+    "author": {
+      "$ref":"#/$defs/identity","required":["schemaVersion","name","author","license"],
+      "properties":{"name":{"$ref":"#/$defs/text"},"author":{"$ref":"#/$defs/text"},"description":{"type":"string"},"license":{"$ref":"#/$defs/text"},"release":{"type":"object","properties":{"assetPattern":{"$ref":"#/$defs/text"}}}}
+    },
+    "source": {
+      "$ref":"#/$defs/identity","required":["schemaVersion","modId","name","author","ownerGithubIds","source","sync","permissionRef"],
+      "properties":{
+        "name":{"$ref":"#/$defs/text"},"author":{"$ref":"#/$defs/text"},"description":{"type":"string"},
+        "ownerGithubIds":{"type":"array","items":{"$ref":"#/$defs/positive"},"uniqueItems":true,"minItems":1},"permissionRef":{"$ref":"#/$defs/token"},
+        "source":{"type":"object","required":["type"],"oneOf":[
+          {"properties":{"type":{"const":"local"}},"additionalProperties":false},
+          {"required":["repositoryId","url"],"properties":{"type":{"const":"github"},"repositoryId":{"$ref":"#/$defs/positive"},"url":{"type":"string","pattern":"^https://github.com/[a-zA-Z0-9_-]+/[a-zA-Z0-9_-][a-zA-Z0-9_.-]*$"},"manifestPath":{"const":"registry.json"}},"additionalProperties":false},
+          {"required":["gameDomain","modId"],"properties":{"type":{"const":"nexus"},"gameDomain":{"$ref":"#/$defs/token"},"modId":{"$ref":"#/$defs/positive"}},"additionalProperties":false}
+        ]},
+        "sync":{"type":"object","required":["mode","channel","autoPublish"],"properties":{"mode":{"enum":["automatic","assisted","author-push","disabled"]},"channel":{"const":"stable"},"assetPattern":{"$ref":"#/$defs/text"},"autoPublish":{"const":false}},"additionalProperties":false}
+      }
+    },
+    "permission":{"type":"object","required":["modId","redistribution","evidenceSha256"],"properties":{"modId":{"$ref":"#/$defs/id"},"redistribution":{"const":true},"evidenceSha256":{"$ref":"#/$defs/hash"}},"additionalProperties":false},
+    "constraints":{"type":"array","items":{"type":"object","required":["modId"],"properties":{"modId":{"$ref":"#/$defs/id"},"minSequence":{"$ref":"#/$defs/positive"},"maxSequence":{"$ref":"#/$defs/positive"}},"additionalProperties":false}},
+    "blob":{"type":"object","required":["size","sha256"],"properties":{"size":{"type":"integer","minimum":1,"maximum":67108864},"sha256":{"$ref":"#/$defs/hash"}}},
+    "artifact":{"$ref":"#/$defs/blob","required":["id","kind","filename","origin","install"],"properties":{
+      "id":{"const":"main"},"kind":{"const":"main"},"filename":{"type":"string","pattern":"^[a-zA-Z0-9_.-]+\\.zip$"},
+      "origin":{"type":"object","required":["provider","fileId"],"properties":{"provider":{"enum":["github","local","nexus"]},"fileId":{"$ref":"#/$defs/token"}},"additionalProperties":false},
+      "install":{"type":"object","required":["handler"],"properties":{"handler":{"enum":["dfl-zip","se-zip"]}},"additionalProperties":false}
+    },"unevaluatedProperties":false},
+    "revision":{"type":"object","required":["releaseId","sequence","version","channel","gameVersions","dependencies","conflicts"],"properties":{
+      "releaseId":{"$ref":"#/$defs/token"},"sequence":{"$ref":"#/$defs/positive"},"version":{"$ref":"#/$defs/version"},"channel":{"const":"stable"},"gameVersions":{"type":"array","items":{"$ref":"#/$defs/text"}},"dependencies":{"$ref":"#/$defs/constraints"},"conflicts":{"$ref":"#/$defs/constraints"},"dflApi":{"const":2},"minSE":{"$ref":"#/$defs/version"}
+    }},
+    "release":{"allOf":[{"$ref":"#/$defs/identity"},{"$ref":"#/$defs/revision"}],"required":["schemaVersion","modId","artifacts"],"properties":{"artifacts":{"type":"array","minItems":1,"maxItems":1,"items":{"$ref":"#/$defs/artifact"}}},"if":{"properties":{"loader":{"const":"dfl"}}},"then":{"required":["dflApi"],"not":{"required":["minSE"]}},"else":{"not":{"required":["dflApi"]}}},
+    "revocation":{"type":"object","required":["scope","reason"],"properties":{"reason":{"$ref":"#/$defs/text"},"scope":{"enum":["hash","release"]}},"oneOf":[{"properties":{"scope":{"const":"hash"},"sha256":{"$ref":"#/$defs/hash"}},"required":["sha256"]},{"properties":{"scope":{"const":"release"},"modId":{"$ref":"#/$defs/id"},"releaseId":{"$ref":"#/$defs/token"}},"required":["modId","releaseId"]}],"unevaluatedProperties":false},
+    "reference":{"type":"object","required":["path","sha256","size"],"properties":{"path":{"type":"string","pattern":"^(mods/[a-z0-9.-]+|snapshots/[1-9][0-9]*/catalog)\\.json$"},"sha256":{"$ref":"#/$defs/hash"},"size":{"$ref":"#/$defs/positive"}}},
+    "header":{"type":"object","required":["schemaVersion","registryId","revision"],"properties":{"schemaVersion":{"const":1},"registryId":{"const":"official-community"},"revision":{"$ref":"#/$defs/positive"}}},
+    "index":{"$ref":"#/$defs/header","required":["expiresAt","catalog"],"properties":{"expiresAt":{"type":"string","format":"date-time"},"catalog":{"$ref":"#/$defs/reference"}}},
+    "item":{"$ref":"#/$defs/identity","required":["modId","name","author","sourceType","distribution","latest","manifest"],"properties":{"name":{"$ref":"#/$defs/text"},"author":{"$ref":"#/$defs/text"},"sourceType":{"enum":["github","local","nexus"]},"distribution":{"const":"registry"},"manifest":{"$ref":"#/$defs/reference"},"latest":{"anyOf":[{"type":"null"},{"allOf":[{"$ref":"#/$defs/revision"},{"$ref":"#/$defs/blob"}],"required":["artifactId","handler"],"properties":{"artifactId":{"const":"main"},"handler":{"enum":["dfl-zip","se-zip"]}}}]}}},
+    "manifest":{"$ref":"#/$defs/identity","required":["modId","releases"],"properties":{"releases":{"type":"array","items":{"$ref":"#/$defs/release","required":["available"],"properties":{"available":{"type":"boolean"}}}}}},
+    "catalog":{"$ref":"#/$defs/header","required":["mods","revocations"],"properties":{"mods":{"type":"array","items":{"$ref":"#/$defs/item"}},"revocations":{"type":"array","items":{"$ref":"#/$defs/revocation"}}}}
+  }
+}

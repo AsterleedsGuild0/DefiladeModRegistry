@@ -1,0 +1,22 @@
+name: Validate registry submissions
+on:
+  pull_request:
+    paths: ['registry/**']
+permissions:
+  contents: read
+jobs:
+  validate:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.base.sha }}
+          persist-credentials: false
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          path: candidate
+          fetch-depth: 2
+          persist-credentials: false
+      - run: python3 -m pip install --user uv==0.14.0
+      - run: uv run --locked python -m tools.validate_pr candidate
