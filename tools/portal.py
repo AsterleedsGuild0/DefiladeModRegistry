@@ -8,6 +8,7 @@ from urllib.parse import urlsplit
 
 import urllib3
 from botocore.config import Config
+from botocore.exceptions import ClientError
 import boto3
 
 from .inspectors import LIMIT, decode, require
@@ -36,6 +37,17 @@ def github_bytes(job):
     raise ValueError('redirect limit')
 
 
+def check_budget(intake, incoming):
+    try:
+        response = intake.get_object(Bucket=incoming, Key='maintenance/budget.json')
+    except ClientError as exc:
+        if exc.response['Error']['Code'] == 'NoSuchKey':
+            return
+        raise
+    with response['Body'] as stream:
+        require(decode(stream.read())['paused'] is False, 'GitHub mirroring paused by storage budget')
+
+
 def inspect(job, intake, staging, incoming, frozen):
     require(type(job['size']) is int and 0 < job['size'] <= LIMIT, 'size')
     if job['type'] == 'local':
@@ -46,6 +58,7 @@ def inspect(job, intake, staging, incoming, frozen):
             data = stream.read(job['size'] + 1)
     else:
         require(job['type'] == 'github', 'source type')
+        check_budget(intake, incoming)
         data = github_bytes(job)
     digest = hashlib.sha256(data).hexdigest()
     require(len(data) == job['size'] and (job['type'] != 'local' or digest == job['sha256']), 'wrong object')

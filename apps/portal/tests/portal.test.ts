@@ -7,7 +7,7 @@ import { db, start, getJob, transition, once } from "../lib/store";
 import { actor, admin, checkWrite, githubRepo, MAX } from "../lib/policy";
 import { assertAuthor } from "../lib/github";
 import { discoverNexus, nexusSource, nexusMetadata } from "../lib/nexus";
-import { verifiedResult, enqueue, signUpload } from "../lib/objects";
+import { verifiedResult, enqueue, signUpload, refresh } from "../lib/objects";
 
 let platform: Awaited<ReturnType<typeof getPlatformProxy<CloudflareEnv>>>;
 const context = Symbol.for("__cloudflare-context__");
@@ -87,6 +87,43 @@ test("D1 serializes simultaneous reservations and duplicate submissions", async 
   await assert.rejects(submit("second"), /已有待处理/);
   await transition(draft, "failed");
   assert.equal((await submit("first")).status, "creating");
+});
+test("expired candidates cannot be submitted, active reviews keep their status", async () => {
+  const author = actor("7", Date.now());
+  for (const status of ["ready", "scanning", "review"]) {
+    const job = await start(
+      author,
+      status === "review" ? "submission" : "github",
+      status,
+      {},
+    );
+    const created = Date.now() - 3 * 86400000;
+    await db()
+      .prepare("UPDATE jobs SET created=? WHERE id=?")
+      .bind(created, job.id)
+      .run();
+    await refresh(await getJob(job.id, author));
+    assert.equal(
+      (await getJob(job.id, author)).status,
+      status === "review" ? "review" : "expired",
+    );
+  }
+});
+test("mirror budget blocks GitHub dispatch without consuming an upload slot", async () => {
+  const key = "maintenance/budget.json";
+  const author = actor("6", Date.now());
+  const item = await start(author, "github", "pending", { type: "github" });
+  await platform.env.INTAKE.put(key, JSON.stringify({ paused: true }));
+  try {
+    await assert.rejects(enqueue(item), /存储预算/);
+    assert.equal((await getJob(item.id, author)).status, "failed");
+    assert.equal(
+      (await start(author, "upload", "uploading", {}, MAX)).status,
+      "uploading",
+    );
+  } finally {
+    await platform.env.INTAKE.delete(key);
+  }
 });
 test("R2 upload signs size and type and removes a mismatched object", async () => {
   const j = await start(actor("5", Date.now()), "upload", "uploading", {}, 10);

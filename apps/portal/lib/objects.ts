@@ -53,6 +53,18 @@ export async function enqueue(j: Job) {
   }
   const queued = await transition(j, "scanning");
   try {
+    if (j.data.type === "github") {
+      const budget = await getCloudflareContext().env.INTAKE.get(
+        "maintenance/budget.json",
+      );
+      if (budget)
+        insist(
+          (await budget.json<{ paused: boolean }>()).paused === false,
+          503,
+          "budget",
+          "存储预算已达上限，GitHub 镜像暂时停用",
+        );
+    }
     await dispatch(queued);
   } catch (e) {
     await transition(queued, "failed");
@@ -127,7 +139,9 @@ export function verifiedResult(j: Job, raw: Buffer, publicKey: string) {
   return { ...r, reportHash: digest(raw) };
 }
 export async function refresh(j: Job) {
-  if (j.status !== "scanning") return j;
+  if (!["ready", "scanning"].includes(j.status)) return j;
+  if (Date.now() - j.created >= 3 * 86400000) return transition(j, "expired");
+  if (j.status === "ready") return j;
   const response = await getCloudflareContext().env.INTAKE.get(
     `results/${j.id}.json`,
   );

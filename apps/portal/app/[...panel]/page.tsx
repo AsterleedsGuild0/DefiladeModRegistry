@@ -161,7 +161,7 @@ export default async function Panel({
             {j.status === "scanning" && (
               <Link href={"/submissions/" + j.id}>刷新任务状态</Link>
             )}
-            {j.status === "failed" && (
+            {["failed", "expired"].includes(j.status) && (
               <Link href={j.kind === "sync" ? "/admin/sync" : "/submit"}>
                 检查输入后重新提交
               </Link>
@@ -183,7 +183,9 @@ export default async function Panel({
         );
       } else if (route === "submit") {
         const id = (await searchParams).job;
-        const job = id ? await getJob(id, user, false) : undefined;
+        const job = id
+          ? await refresh(await getJob(id, user, false))
+          : undefined;
         if (
           job &&
           (!["github", "upload"].includes(job.kind) ||

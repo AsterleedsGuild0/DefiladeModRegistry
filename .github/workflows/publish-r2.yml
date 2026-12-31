@@ -23,7 +23,7 @@ permissions:
   contents: read
 concurrency:
   group: registry-${{ inputs.environment }}
-  cancel-in-progress: false
+  queue: max
 jobs:
   publish:
     if: github.ref == 'refs/heads/main' && (inputs.environment == 'test' || (inputs.environment == 'production' && vars.M3_RELEASE_APPROVED == 'true'))

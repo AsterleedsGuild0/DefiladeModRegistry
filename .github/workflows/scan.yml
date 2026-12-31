@@ -8,6 +8,9 @@ on:
         options: [test, production]
 permissions:
   contents: read
+concurrency:
+  group: registry-${{ inputs.environment }}
+  queue: max
 jobs:
   scan:
     if: github.ref == 'refs/heads/main'

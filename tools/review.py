@@ -69,7 +69,7 @@ def freeze(client, bucket, packages, candidate, path):
             require(response['ContentLength'] == candidate['size'], 'staged length mismatch')
             data = stream.read(candidate['size'] + 1)
         require(len(data) == candidate['size'] and sha(data) == h, 'staged hash mismatch')
-        if key != frozen:
+        if key.startswith('incoming/'):
             immutable(client, bucket, frozen, data)
         path.write_bytes(data)
         return

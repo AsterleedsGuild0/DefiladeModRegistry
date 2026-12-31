@@ -1,4 +1,6 @@
 import json
+from datetime import UTC, datetime
+from email.utils import format_datetime
 import os
 import subprocess
 import threading
@@ -11,6 +13,8 @@ from botocore.config import Config
 
 import test_registry as fixtures
 from tools.r2 import upload
+from tools.cleanup import remove
+from tools.portal import check_budget
 from tools.registry import rotate
 from tools.review import candidates, freeze
 
@@ -18,6 +22,19 @@ from tools.review import candidates, freeze
 class Objects(BaseHTTPRequestHandler):
     def log_message(self, *args):
         pass
+
+    def do_HEAD(self):
+        file = self.server.root / self.path.lstrip('/')
+        self.send_response(200)
+        self.send_header('ETag', '"test"')
+        self.send_header('Content-Length', str(file.stat().st_size))
+        self.send_header('Last-Modified', format_datetime(datetime.fromtimestamp(int(file.stat().st_mtime), UTC), usegmt=True))
+        self.end_headers()
+
+    def do_DELETE(self):
+        (self.server.root / self.path.lstrip('/')).unlink()
+        self.send_response(204)
+        self.end_headers()
 
     def do_GET(self):
         file = self.server.root / self.path.lstrip('/')
@@ -45,18 +62,45 @@ class Objects(BaseHTTPRequestHandler):
 
 
 class Distribution(unittest.TestCase):
-    def test_conditional_release(self):
-        f = fixtures.Registry()
+    def setUp(self):
+        f = self.f = fixtures.Registry()
         f.setUp()
         self.addCleanup(f.doCleanups)
-        f.seed(keep_root=True)
-        original = f.anchor.read_bytes()
         server = ThreadingHTTPServer(('127.0.0.1', 0), Objects)
         server.root = f.root / 'buckets'
         self.addCleanup(server.server_close)
         self.addCleanup(server.shutdown)
         threading.Thread(target=server.serve_forever, daemon=True).start()
         client = boto3.client('s3', region_name='auto', endpoint_url=f'http://127.0.0.1:{server.server_port}', aws_access_key_id='test', aws_secret_access_key='test', config=Config(request_checksum_calculation='when_required'))
+        self.server, self.client = server, client
+
+    def test_storage_guard_and_cleanup(self):
+        server, client = self.server, self.client
+        budget = server.root / 'intake/maintenance/budget.json'
+        check_budget(client, 'intake')
+        fixtures.write(budget, {'paused': True})
+        with self.assertRaisesRegex(ValueError, 'paused'):
+            check_budget(client, 'intake')
+        fixtures.write(budget, {'paused': False})
+        check_budget(client, 'intake')
+        name = 'staging/incoming/' + 'a' * 64 + '.zip'
+        file = server.root / name
+        file.parent.mkdir(parents=True)
+        file.write_bytes(b'abc')
+        buckets = {'staging': 'staging'}
+        stamp = ['"old"', 3, datetime.fromtimestamp(int(file.stat().st_mtime), UTC).isoformat()]
+        with self.assertRaisesRegex(ValueError, 'object changed'):
+            remove(client, buckets, name, stamp)
+        self.assertEqual(file.read_bytes(), b'abc')
+        stamp[0] = '"test"'
+        remove(client, buckets, name, stamp)
+        self.assertFalse(file.exists())
+        self.assertTrue(budget.exists())
+
+    def test_conditional_release(self):
+        f, server, client = self.f, self.server, self.client
+        f.seed(keep_root=True)
+        original = f.anchor.read_bytes()
         pointer = server.root / 'meta/metadata/timestamp.json'
         record = candidates(f.base, 'a'*40)['artifacts']['example.se/r1']
         name = record['sha256'] + '.zip'

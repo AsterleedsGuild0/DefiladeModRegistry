@@ -1,0 +1,54 @@
+name: Audit R2 storage and collect orphaned packages
+on:
+  schedule:
+    - cron: '41 3 * * *'
+  workflow_dispatch:
+    inputs:
+      environment:
+        type: choice
+        required: true
+        options: [test, production]
+      apply:
+        description: Update budget, mark orphans and delete eligible ZIPs
+        type: boolean
+        default: false
+permissions:
+  contents: read
+  pull-requests: read
+  issues: write
+jobs:
+  cleanup:
+    if: github.ref == 'refs/heads/main' && (github.event_name == 'workflow_dispatch' || vars.R2_CLEANUP_SCHEDULE == 'true')
+    strategy:
+      fail-fast: false
+      matrix:
+        target: ${{ fromJSON(github.event_name == 'schedule' && '["test","production"]' || format('["{0}"]', inputs.environment)) }}
+    environment: cleanup-${{ matrix.target }}
+    concurrency:
+      group: registry-${{ matrix.target }}
+      queue: max
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - run: python3 -m pip install --user uv==0.14.0
+      - run: uv sync --locked
+      - name: Inventory, check references and enforce retention
+        run: |
+          args=()
+          if [[ "$APPLY" == true ]]; then args+=(--apply); fi
+          uv run --locked --offline python -m tools.cleanup "${args[@]}"
+        env:
+          APPLY: ${{ vars.R2_CLEANUP_APPLY == 'true' && (github.event_name == 'schedule' || inputs.apply) }}
+          REGISTRY_ENV: ${{ matrix.target }}
+          GH_TOKEN: ${{ github.token }}
+          R2_ACCOUNT_ID: ${{ vars.R2_ACCOUNT_ID }}
+          R2_STAGING_BUCKET: ${{ vars.R2_STAGING_BUCKET }}
+          R2_REGISTRY_BUCKET: ${{ vars.R2_REGISTRY_BUCKET }}
+          R2_PACKAGES_BUCKET: ${{ vars.R2_PACKAGES_BUCKET }}
+          PORTAL_BUCKET: ${{ vars.PORTAL_BUCKET }}
+          R2_OTHER_BUCKETS: ${{ vars.R2_OTHER_BUCKETS }}
+          R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
