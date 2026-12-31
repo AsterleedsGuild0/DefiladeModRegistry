@@ -1,0 +1,42 @@
+name: Inspect portal candidate
+on:
+  workflow_dispatch:
+    inputs:
+      candidate:
+        required: true
+        type: string
+      environment:
+        type: choice
+        options: [test, production]
+        required: true
+        default: test
+permissions:
+  contents: read
+jobs:
+  intake:
+    if: github.ref == 'refs/heads/main' && github.actor_id == vars.PORTAL_TASK_BOT_ID
+    runs-on: ubuntu-24.04
+    environment: intake-${{ inputs.environment }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - run: python3 -m pip install --user uv==0.14.0
+      - name: Prepare offline worker
+        run: |
+          uv sync --locked
+          uv export --locked --only-group scan --no-emit-project -o scan-requirements.txt
+          docker build -t registry-scanner:local -f security/Scanner.Dockerfile .
+      - name: Validate and freeze
+        run: uv run --offline --locked python -m tools.portal
+        env:
+          CANDIDATE: ${{ inputs.candidate }}
+          R2_ACCOUNT_ID: ${{ vars.R2_ACCOUNT_ID }}
+          R2_STAGING_BUCKET: ${{ vars.R2_STAGING_BUCKET }}
+          R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+          PORTAL_BUCKET: ${{ vars.PORTAL_BUCKET }}
+          PORTAL_R2_ACCESS_KEY_ID: ${{ secrets.PORTAL_R2_ACCESS_KEY_ID }}
+          PORTAL_R2_SECRET_ACCESS_KEY: ${{ secrets.PORTAL_R2_SECRET_ACCESS_KEY }}
+          SCAN_PRIVATE_B64: ${{ secrets.SCAN_PRIVATE_B64 }}

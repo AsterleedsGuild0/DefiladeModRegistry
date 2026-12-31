@@ -28,6 +28,10 @@ uv run --locked python -m tools.registry author /path/to/registry.json
 
 设置 `GO_INTEROP=1` 可用 Go 验证 Python 生成的 TUF 信任链。将 `MANAGER_REPO` 指向管理器仓库绝对路径，可通过本地 S3 测试服务验证 DFL/SE 安装、更新、撤销与卸载。两项均需 Go；`GO` 可指定可执行文件路径。
 
+## 投稿门户
+
+`apps/portal` 使用 Cloudflare Workers、D1 与 R2，提供目录检索、GitHub 登录、仓库和本地 ZIP 投稿、审核与任务查询。使用 Node 24，在该目录依次执行 `npm ci`、`npm run db:local` 和 `npm run dev`。未配置登录时仅可浏览。部署前请阅读 [M4 环境与权限配置](docs/mod-registry-docs/03-portal-api.md#6-m4-测试部署)，不要将正式签名凭据交给门户。
+
 ## 维护与发布
 
 1. 参考[注册协议与 CLI](docs/mod-registry-docs/02-registry-spec.md)准备 `registry/` 下的来源、授权摘要、发布及撤销记录。用 `tools.registry validate` 校验记录。PR 校验只允许修改来源，不等于审核批准。

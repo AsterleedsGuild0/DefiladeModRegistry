@@ -6,14 +6,15 @@
 
 为现有 Go 管理器新增可停用的 DFL/DefiladeSE 社区 Registry，不替代内置官方源、自定义 `mods.json` 或本地导入。只有社区渠道使用本平台审核与签名；自定义源添加、改址和重新启用须二次确认风险。玩家无需登录。详见 [客户端接入](06-manager-integration.md)、[安装包规范](07-package-spec.md)、[兼容与迁移](08-compatibility.md)。
 
-支持 GitHub PR 与 Vercel 门户投稿；经授权的上游 ZIP 统一镜像到 R2。首版每次发布仅一个主包，不做评分、评论、复杂依赖求解、增量包、自动审批或独立常驻服务。
+支持 GitHub PR 与 Cloudflare Workers 门户投稿；经授权的上游 ZIP 统一镜像到 R2。首版每次发布仅一个主包，不做评分、评论、复杂依赖求解、增量包、自动审批或独立常驻服务。
 
 ## 2. 架构与职责
 
   组件              职责
   ----------------- -------------------------------------------------------
   GitHub Registry   唯一正式元数据源、PR、版本记录、授权及审计
-  Vercel Portal     GitHub 登录、投稿、上传签名、审核界面；不持有发布密钥
+  Workers + OpenNext  GitHub 登录、投稿、上传签名、审核界面；不持有发布密钥
+  Cloudflare D1       会话、任务、配额、限流、幂等记录；不参与客户端下载
   GitHub Actions    发现、获取、扫描、审批后发布、回收
   R2 staging        私有待审核文件、短期保留
   R2 packages       公开不可变 ZIP，SHA256 寻址
@@ -62,4 +63,4 @@ tests/
 
 ## 7. 决策与未决项
 
-采用 Next.js/TypeScript、Python、JSON Schema、GitHub App、R2 S3 API。Git 是正式元数据唯一来源；门户用支持原子操作的持久化 KV 或数据库管理会话、配额、任务及幂等状态，不以进程内存或 Cookie 代替。M0 确定签名实现；存储产品、Nexus 授权、域名、预算及真实包样本待确认。
+Next.js/TypeScript 通过 OpenNext 部署到 Workers，静态文件使用 Workers Assets。门户通过 D1 绑定原子预留配额、去重并追踪任务，通过 R2 绑定检查私有入口对象；浏览器使用短期 S3 签名直传。Python 扫描与签名发布保留在 GitHub Actions。Git 是正式元数据唯一来源，管理器直接访问 R2 分发域名，不依赖门户登录、Workers 或 D1。Nexus 授权、域名、预算及真实包样本待确认。

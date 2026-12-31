@@ -20,3 +20,6 @@ jobs:
           persist-credentials: false
       - run: python3 -m pip install --user uv==0.14.0
       - run: uv run --locked python -m tools.validate_pr candidate
+        env:
+          PORTAL_TASK_BOT_ID: ${{ vars.PORTAL_TASK_BOT_ID }}
+          PR_AUTHOR_ID: ${{ github.event.pull_request.user.id }}

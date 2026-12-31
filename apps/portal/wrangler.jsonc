@@ -1,0 +1,65 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "defilade-portal-test",
+  "main": ".open-next/worker.js",
+  "compatibility_date": "2026-12-01",
+  "compatibility_flags": [
+    "nodejs_compat",
+    "global_fetch_strictly_public"
+  ],
+  "preview_urls": false,
+  "assets": {
+    "binding": "ASSETS",
+    "directory": ".open-next/assets"
+  },
+  "vars": {
+    "PORTAL_ENV": "test",
+    "PORTAL_BUCKET": "defilade-intake-test"
+  },
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "defilade-portal-test"
+    }
+  ],
+  "r2_buckets": [
+    {
+      "binding": "INTAKE",
+      "bucket_name": "defilade-intake-test"
+    }
+  ],
+  "services": [
+    {
+      "binding": "WORKER_SELF_REFERENCE",
+      "service": "defilade-portal-test"
+    }
+  ],
+  "env": {
+    "production": {
+      "name": "defilade-portal",
+      "preview_urls": false,
+      "vars": {
+        "PORTAL_ENV": "production",
+        "PORTAL_BUCKET": "defilade-intake"
+      },
+      "d1_databases": [
+        {
+          "binding": "DB",
+          "database_name": "defilade-portal"
+        }
+      ],
+      "r2_buckets": [
+        {
+          "binding": "INTAKE",
+          "bucket_name": "defilade-intake"
+        }
+      ],
+      "services": [
+        {
+          "binding": "WORKER_SELF_REFERENCE",
+          "service": "defilade-portal"
+        }
+      ]
+    }
+  }
+}

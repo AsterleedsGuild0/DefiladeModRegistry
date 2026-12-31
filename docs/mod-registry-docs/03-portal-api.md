@@ -30,7 +30,7 @@ v1.1 设计稿。门户仅管理社区 Registry，不接管玩家的自定义源
 
 1.  GitHub OAuth 登录，使用稳定数字用户 ID；服务端检查账户及作者关系。
 2.  创建上传会话，原子预留用户配额；生成随机 staging key 与短期 PUT URL（建议10分钟）。
-3.  浏览器直接上传 R2；Vercel 不中转 ZIP。CORS 仅允许正式门户域名及所需方法/头。
+3.  浏览器直接上传 R2；Worker 不中转 ZIP。CORS 仅允许对应环境的门户域名及所需方法/头。
 4.  完成接口 HEAD 初检；可信暂存任务限量流式读取并计算实际哈希，写入独立不可覆盖的冻结对象，完成后释放或结算预留。扫描和发布角色只读冻结对象，审批绑定该对象摘要。失败或过期会话回收预留和临时对象。
 5.  GitHub App 创建独立分支及 PR，记录投稿者 ID、候选 ID、来源与授权摘要；不得把 URL 凭证写入 Git。
 6.  可信工作流扫描并回写脱敏报告；维护者批准后发布。
@@ -39,10 +39,36 @@ v1.1 设计稿。门户仅管理社区 Registry，不接管玩家的自定义源
 
 ## 4. 身份与持久化
 
-Auth.js GitHub OAuth；会话 Cookie Secure/HttpOnly/SameSite；管理员由受保护的 GitHub team/ID allowlist 决定，敏感操作重新验证。GitHub App 仅安装目标仓库，最小权限；投稿 App 与管理任务凭证建议分开。Vercel Preview 不注入生产凭证。门户不具备正式桶写权限及签名私钥。
+Auth.js GitHub OAuth；会话 Cookie Secure/HttpOnly/SameSite；管理员由受保护的 GitHub 数字 ID allowlist 决定，敏感操作重新验证。GitHub App 仅安装目标仓库，投稿和管理任务分开授权。关闭版本预览 URL，测试 Worker 不注入生产凭证。门户不具备正式桶写权限及发布签名私钥。
 
-GitHub 存正式数据及 PR 状态；私有 R2 存上传及报告。托管 KV/数据库持久化会话、任务、配额、限流和幂等键；原子处理预留、完成、过期回收，重复请求不得重复扣费或生成候选。保留策略及个人数据删除流程上线前确认。
+GitHub 存正式数据及 PR 状态；私有 R2 存上传及报告。D1 的 `sessions` 用于撤销登录，`jobs` 记录状态、归属和上传预留，`requests` 按用户、操作、幂等键去重。D1 `batch` 在一个事务内过期回收并条件写入；唯一索引防止重复投稿。外部调用不在事务内，未完成的幂等键拒绝重放，异常时先核对远端 PR。保留策略及个人数据删除流程上线前确认。
 
 ## 5. 部署
 
-Monorepo apps/portal 为 Vercel Root Directory；运行时获取索引，纯元数据变更不触发网站重建。环境变量仅服务端读取：OAuth 凭证、GitHub App 凭证、staging scoped token、会话密钥。生产部署只来自受保护分支。Vercel Hobby 适用性及实际额度待确认。
+在 `apps/portal` 通过 OpenNext 构建 Workers 与静态 Assets。运行时获取公开索引，元数据更新无需重建站点。默认部署测试 Worker，`--env production` 选择独立生产 Worker。仅从受保护分支部署生产；D1、入口桶、OAuth App、扫描密钥及 GitHub Environment 均分环境隔离。分发域名独立于门户，门户停机不影响客户端验签和下载。
+
+## 6. M4 测试部署
+
+使用 Node 24，在 `apps/portal` 执行 `npm ci`、`npm run db:local`、`npm run dev`。本地使用 Wrangler 模拟 D1 和 R2；未配置登录时仅开放公开页面。检查：`npm run check`、`npm test`、`npm run build:worker`、`npm run preview`。真实预签名 URL 指向云端桶，直传和扫描联调用已部署的测试 Worker，不混用本地桶和云端桶。
+
+1. `npx wrangler login`，执行 `npx wrangler d1 create defilade-portal-test`，把返回的 `database_id` 填入 `wrangler.jsonc` 对应 `d1_databases` 项，保留绑定名 `DB`。执行 `npx wrangler r2 bucket create defilade-intake-test`；如改名，同步调整 `INTAKE.bucket_name`、`PORTAL_BUCKET` 和 Actions 变量。
+2. 执行 `npx wrangler d1 migrations apply DB --remote`。按下表用 `npx wrangler secret put 变量名` 配置敏感值；非敏感值可写入对应环境的 `vars`。本地开发变量放入不提交的 `.env.local`。变量不加 `NEXT_PUBLIC_`。
+3. `npm run build:worker` 后执行 `npm run deploy`。核对 Worker 域名、OAuth 回调及桶 CORS，按下文进行联调。
+4. 生产重新创建 `defilade-portal` 数据库、`defilade-intake` 桶，将 ID 写入 `env.production.d1_databases`。远端迁移和 Secret 命令增加 `--env production`，构建后执行 `npm run deploy -- --env production`。发布前核对绑定，勿将测试数据复制到生产。
+
+| 功能 | 变量与约束 |
+|---|---|
+| 登录 | `AUTH_URL` 为门户 origin，`AUTH_SECRET` 为独立随机值，`AUTH_GITHUB_ID`、`AUTH_GITHUB_SECRET` 对应 OAuth App；回调 `/api/auth/callback/github` |
+| 存储 | D1 绑定 `DB`，私有 R2 绑定 `INTAKE`，不绑定冻结桶和正式桶；建表与升级由 `migrations/` 管理 |
+| 用户权限 | `PORTAL_ADMIN_IDS` 只填受信任的 GitHub 数字 ID，逗号分隔；敏感写操作须在登录后 15 分钟内执行 |
+| 投稿 App | `SUBMISSION_APP_ID`、`SUBMISSION_INSTALLATION_ID`、`SUBMISSION_APP_KEY_B64`（私钥 PEM 整体 Base64）；仅目标仓库 Contents、Pull requests 读写，不能绕过保护分支 |
+| 工作流 App | `TASK_APP_ID`、`TASK_INSTALLATION_ID`、`TASK_APP_KEY_B64`；独立安装，Actions 写入、Contents 和 Pull requests 读写；仅允许对受保护仓库发起任务与撤销 PR，不授予合并豁免 |
+| 目录 | `REGISTRY_URL` 为公开目录 HTTPS 基址，`PORTAL_ENV` 取 `test` 或 `production` |
+| 上传 | `R2_ACCOUNT_ID`、`PORTAL_BUCKET`、`PORTAL_R2_ACCESS_KEY_ID`、`PORTAL_R2_SECRET_ACCESS_KEY` 仅访问独立私有入口桶，不得访问冻结、签名和分发桶。CORS 仅允许门户 origin 的 PUT、Content-Type；`uploads/` 设置 1 天生命周期，`results/` 至少保留至投稿完成 |
+| 扫描验证 | `SCAN_PUBLIC_B64` 使用对应入口环境专用的 Ed25519 公钥，不能复用 M3 发布审批密钥 |
+
+在 GitHub 仓库变量设置 `PORTAL_TASK_BOT_ID` 为工作流 App 的 **bot 用户数字 ID**，不是安装 ID。保护 `intake-test` 与 `intake-production` 两个 GitHub Environment，仅允许 main。变量：`R2_ACCOUNT_ID`、`PORTAL_BUCKET`、`R2_STAGING_BUCKET`；Secrets：入口桶的 `PORTAL_R2_ACCESS_KEY_ID`、`PORTAL_R2_SECRET_ACCESS_KEY`，仅限暂存桶的 `R2_ACCESS_KEY_ID`、`R2_SECRET_ACCESS_KEY`，以及通过 `tools.review keygen` 独立生成的 `SCAN_PRIVATE_B64`。容器不继承这些变量。
+
+作者流程：选 GitHub 仓库（最新稳定版须有唯一 ZIP）或本地 ZIP → 受限任务重新计算摘要并离线检查 → 签名回传身份、版本、风险摘要 → 确认再分发权 → 创建来源 PR。上传完成接口只负责初检和派发，浏览器按 jobId 退避轮询。请求使用独立 UUID 作为 `Idempotency-Key`。上传会话 10 分钟，两项并发、每人每天 256 MiB，超时预留在新申请时回收。
+
+维护者可查阅记录、绑定报告摘要与 PR 提交初审、手动同步已登记 GitHub 来源，以及发起撤销 PR。初审通过不会自动合并或分发；仍须独立核实授权、写入正式发布记录并通过 [M3](04-security-review.md#8-m3-操作手册)。上线前以两个独立 GitHub 账号验证归属、越权、回调与拒绝自审，核对 R2 CORS 和过期回收，演练超时、上传替换、重复提交和关闭 PR。

@@ -10,7 +10,7 @@ v1.1 设计稿
 | M1 本地发布 | 独立仓库、PR 校验、CLI、签名索引 | 无门户可从测试记录生成可信快照 |
 | M2 客户端闭环 | R2、Go 接入、缓存与迁移 | DFL/SE 安装、更新、卸载；自定义源二次确认和旧状态兼容 |
 | M3 公开发布门槛 | 冻结、隔离扫描、人工审批、撤销、密钥恢复 | 通过 04 演练及下方适用验收项后方可公开接收投稿 |
-| M4 门户 | Vercel、GitHub 登录、GitHub 与本地 ZIP 投稿 | 无 Git 操作完成投稿，配额和越权测试通过 |
+| M4 门户 | Workers + OpenNext、D1、R2、GitHub 登录、GitHub 与本地 ZIP 投稿 | 无 Git 操作完成投稿，配额和越权测试通过 |
 | M5 同步 | GitHub 定时发现、Nexus 辅助投稿 | 上游变更只生成候选；未授权不自动获取、分发 |
 | M6 运维优化 | 自动 GC、成本优化与告警 | 有效快照和共享对象不被误删 |
 
@@ -22,6 +22,7 @@ M0～M2 仅内部测试。公开前需有基本配额、监控、备份及手工
 -   [ ] 建立 sources/releases/permissions/revocations 目录及 JSON Schema；生成器拒绝非法数据。
 -   [ ] 实现 Provider、ZIP Inspector、DFL/SE 适配器、作者 CLI。
 -   [ ] 创建 R2 staging/packages/registry 桶、分离 Token、域名及缓存策略。
+-   [ ] 分环境创建 Workers、D1 和私有 R2 入口桶；应用迁移、配置 OAuth 回调、Secrets 与 CORS，验证并发预留及重复投稿。
 -   [ ] 实现可信获取、冻结对象、隔离扫描、结构化报告、人工审批及幂等发布。
 -   [ ] 实现签名索引、客户端缓存、下载校验、安全安装与本地版本记录。
 -   [ ] 实现门户登录、权限、三类投稿、上传会话及限额、管理后台。
@@ -60,11 +61,11 @@ M0～M2 仅内部测试。公开前需有基本配额、监控、备份及手工
 
 ## 5. 运营手册
 
-每日查看失败同步、待审队列及存储；每周检查病毒库与规则更新、授权变更及孤立文件；每月演练索引恢复和凭证轮换。备份 Git 元数据、根信任材料及不可重获的第三方 ZIP（独立私有备份，计入成本）。删除前 dry-run 并输出引用清单；撤销例外需立即处理。R2 免费额度不是硬预算，监控请求和存储；Vercel、Actions 套餐限制上线前核实。
+每日查看失败同步、待审队列及存储；每周检查病毒库与规则更新、授权变更及孤立文件；每月演练索引恢复和凭证轮换。备份 Git 元数据、根信任材料及不可重获的第三方 ZIP（独立私有备份，计入成本）。删除前 dry-run 并输出引用清单；撤销例外需立即处理。监控 Workers CPU、请求数、D1 读写行数、R2 请求及存储，设置费用告警。先验证免费套餐能否容纳 Worker 压缩包和动态请求 CPU，再决定是否升级；Actions 单独核算。
 
 ## 6. 待确认决策
 
-游戏标识、真实样本集、作者身份核验、Nexus API/站外授权、许可证范围、存储预算、域名、维护者名单、签名实现与密钥保管、持久化限额产品。客户端为 Go，安装限制以 07 为准。
+游戏标识、真实样本集、作者身份核验、Nexus API/站外授权、许可证范围、存储预算、域名、维护者名单、签名实现与密钥保管、D1 数据保留周期。客户端为 Go，安装限制以 07 为准。
 
 ## 7. 参考资料（实现时复核）
 
@@ -74,6 +75,7 @@ M0～M2 仅内部测试。公开前需有基本配额、监控、备份及手工
 -   GitHub Actions 安全：https://docs.github.com/en/actions/security-for-github-actions
 -   R2 文档：https://developers.cloudflare.com/r2/
 -   Nexus API 政策：https://help.nexusmods.com/article/114-api-acceptable-use-policy
--   Vercel Functions：https://vercel.com/docs/functions/limitations
+-   Workers 与 Next.js：https://developers.cloudflare.com/workers/framework-guides/web-apps/nextjs/
+-   D1 迁移：https://developers.cloudflare.com/d1/reference/migrations/
 
 这些是设计参考入口，本次文档编写未重新验证平台最新政策或实际部署。
