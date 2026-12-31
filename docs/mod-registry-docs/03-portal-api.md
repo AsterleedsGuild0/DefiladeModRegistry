@@ -1,6 +1,6 @@
 # Portal 与投稿 API 设计
 
-v1.1 设计稿。门户仅管理社区 Registry，不接管玩家的自定义源。GitHub 和本地 ZIP 先上线，Nexus 接口在 M5 按授权开放。
+v1.1 设计稿。门户仅管理社区 Registry，不接管玩家的自定义源。支持 GitHub、本地 ZIP 与 Nexus 辅助投稿。
 
 ## 1. 用户体验
 
@@ -14,9 +14,9 @@ v1.1 设计稿。门户仅管理社区 Registry，不接管玩家的自定义源
 
 | 方法与路径 | 输入、输出及约束 |
 |---|---|
-| POST /api/discover | type,url → jobId；仅允许 GitHub/Nexus 规范地址 |
+| POST /api/discover | type,url,fileId? → jobId；GitHub 进入扫描，Nexus 只登记元数据 |
 | GET /api/jobs/:id | status,metadata,errors；仅本人或维护者 |
-| POST /api/uploads | filename,size,sha256 → uploadId,putUrl,expiresAt；按 07 限制预留配额 |
+| POST /api/uploads | filename,size,sha256,nexusJobId? → uploadId,putUrl,expiresAt；按 07 限制预留配额 |
 | POST /api/uploads/:id/complete | 核对归属、有效期、对象及大小；提交冻结任务，不信任客户端哈希 |
 | POST /api/submissions | source,metadata,uploadId 或 discoveryId,permissionClaim → submissionId,PR URL；核对归属及冻结对象 |
 | GET /api/submissions/:id | 状态、脱敏报告、PR 链接；仅本人或维护者 |
@@ -72,3 +72,9 @@ GitHub 存正式数据及 PR 状态；私有 R2 存上传及报告。D1 的 `ses
 作者流程：选 GitHub 仓库（最新稳定版须有唯一 ZIP）或本地 ZIP → 受限任务重新计算摘要并离线检查 → 签名回传身份、版本、风险摘要 → 确认再分发权 → 创建来源 PR。上传完成接口只负责初检和派发，浏览器按 jobId 退避轮询。请求使用独立 UUID 作为 `Idempotency-Key`。上传会话 10 分钟，两项并发、每人每天 256 MiB，超时预留在新申请时回收。
 
 维护者可查阅记录、绑定报告摘要与 PR 提交初审、手动同步已登记 GitHub 来源，以及发起撤销 PR。初审通过不会自动合并或分发；仍须独立核实授权、写入正式发布记录并通过 [M3](04-security-review.md#8-m3-操作手册)。上线前以两个独立 GitHub 账号验证归属、越权、回调与拒绝自审，核对 R2 CORS 和过期回收，演练超时、上传替换、重复提交和关闭 PR。
+
+## 7. M5 来源发现
+
+启用仓库 Issues。`discover.yml` 每 6 小时检查 `main` 上 `automatic`、`assisted` 的 GitHub 来源，也可手动运行。只读取公开仓库和最新稳定 Release 元数据，按 `sync.assetPattern`（区分大小写的 glob）筛选唯一合规 ZIP。已投稿或已发布的附件跳过；机器人按注册 ID、仓库 ID、附件 ID 创建候选 Issue，已关闭的候选不重开。运行日志按来源记录检查结果；上游失败不影响其他来源，失败任务由 Actions 通知。核实授权及附件身份后单独发起投稿；Issue 不能触发下载、审批或发布。
+
+Nexus 投稿填写模组主页和文件 ID，上传有权分发的原始 ZIP。默认只从地址提取游戏和模组 ID，不联系 Nexus。仅在平台授权后配置 Worker Secret `NEXUS_API_KEY` 和变量 `NEXUS_GAME_DOMAINS`（逗号分隔游戏域），允许读取对应游戏的模组与主文件元数据，预填名称、作者及简介。省略文件 ID 时要求唯一首选主文件 ZIP。来源任务仅本人可在 10 分钟内关联上传。API 元数据不证明 ZIP 内容、游戏兼容性或转载许可，维护者须核对原始链接、文件 ID、版本与授权。没有自动下载或自动发布路径。

@@ -78,7 +78,7 @@ export async function dispatch(job: Job) {
       candidate: JSON.stringify({
         id: job.id,
         owner: job.owner,
-        type,
+        type: type === "nexus" ? "local" : type,
         repositoryId,
         repo,
         assetId,
@@ -189,7 +189,9 @@ export async function submitPR(
           repositoryId: d.repositoryId,
           url: "https://github.com/" + d.repo,
         }
-      : { type: "local" };
+      : d.type === "nexus"
+        ? { type: "nexus", gameDomain: d.gameDomain, modId: d.nexusModId }
+        : { type: "local" };
   const path =
     existing[0]?.path || `registry/sources/${d.type}/${meta.modId}.json`;
   let record: Record<string, unknown> = {
@@ -211,7 +213,10 @@ export async function submitPR(
     assertAuthor(user, previous, String(d.loader), String(d.pluginId));
     insist(
       previous.source.type === d.type &&
-        previous.source.repositoryId === d.repositoryId,
+        previous.source.repositoryId === d.repositoryId &&
+        (d.type !== "nexus" ||
+          (previous.source.gameDomain === d.gameDomain &&
+            previous.source.modId === d.nexusModId)),
       409,
       "source",
       "变更来源需要联系维护者",
@@ -226,6 +231,9 @@ export async function submitPR(
     size: d.size,
     reportHash: d.reportHash,
     assetId: d.assetId,
+    fileId: d.fileId,
+    sourceUrl: d.sourceUrl,
+    verifiedMetadata: d.verifiedMetadata,
     permissionClaim: true,
   };
   return propose(

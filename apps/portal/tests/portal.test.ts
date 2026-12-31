@@ -6,6 +6,7 @@ import { generateKeyPairSync, sign, randomUUID } from "node:crypto";
 import { db, start, getJob, transition, once } from "../lib/store";
 import { actor, admin, checkWrite, githubRepo, MAX } from "../lib/policy";
 import { assertAuthor } from "../lib/github";
+import { discoverNexus, nexusSource, nexusMetadata } from "../lib/nexus";
 import { verifiedResult, enqueue, signUpload } from "../lib/objects";
 
 let platform: Awaited<ReturnType<typeof getPlatformProxy<CloudflareEnv>>>;
@@ -109,6 +110,59 @@ test("R2 upload signs size and type and removes a mismatched object", async () =
   await assert.rejects(enqueue(j), /大小不符/);
   assert.equal(await bucket.head(key), null);
   assert.equal((await getJob(j.id, actor("5", Date.now()))).status, "failed");
+});
+test("Nexus manual mode requires an explicit file and rejects foreign links", async () => {
+  const url = "https://www.nexusmods.com/example/mods/123?tab=files";
+  delete process.env.NEXUS_GAME_DOMAINS;
+  await assert.rejects(discoverNexus(url), /文件 ID/);
+  assert.deepEqual((await discoverNexus(url, 456)).nexus, {
+    type: "nexus",
+    gameDomain: "example",
+    modId: 123,
+    fileId: 456,
+    verifiedMetadata: false,
+    url: url.split("?")[0],
+  });
+  for (const bad of [
+    "https://nexusmods.com.evil/game/mods/1",
+    "https://nexusmods.com/../mods/1",
+    "https://nexusmods.com/example/mods/1?key=secret",
+  ])
+    assert.throws(() => nexusSource(bad), /主页/);
+});
+test("Nexus metadata only selects a matching main ZIP", () => {
+  const source = nexusSource("https://nexusmods.com/example/mods/123");
+  const mod = {
+    mod_id: 123,
+    domain_name: "example",
+    name: "Mod",
+    author: "Author",
+    available: true,
+  };
+  const main = {
+    file_id: 3,
+    file_name: "main.zip",
+    category_name: "MAIN",
+    is_primary: true,
+  };
+  const listing = {
+    files: [main, { ...main, file_id: 4, category_name: "OPTIONAL" }],
+  };
+  const result = nexusMetadata(source, undefined, mod, listing);
+  assert.equal(result.author, "Author");
+  assert.equal(result.nexus.fileId, 3);
+  assert.throws(() => nexusMetadata(source, 4, mod, listing), /主文件/);
+  assert.throws(
+    () => nexusMetadata(source, 3, { ...mod, mod_id: 234 }, listing),
+    /不匹配/,
+  );
+  assert.throws(
+    () =>
+      nexusMetadata(source, undefined, mod, {
+        files: [main, { ...main, file_id: 9 }],
+      }),
+    /唯一/,
+  );
 });
 test("rejects off-site requests and noncanonical repository URLs", () => {
   for (const url of [

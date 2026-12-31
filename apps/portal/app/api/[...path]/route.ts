@@ -18,13 +18,35 @@ import {
 import { getJob, once, start, transition } from "@/lib/store";
 import { discover, reviewPR, revokePR, submitPR, syncRepo } from "@/lib/github";
 import { enqueue, refresh, signUpload } from "@/lib/objects";
+import { discoverNexus } from "@/lib/nexus";
 
 async function action(path: string, user: Actor, raw: unknown) {
   if (path === "discover") {
+    const url = z.string().max(240);
     const input = z
-      .object({ type: z.literal("github"), url: z.string().max(240) })
-      .strict()
+      .discriminatedUnion("type", [
+        z.strictObject({ type: z.literal("github"), url }),
+        z.strictObject({
+          type: z.literal("nexus"),
+          url,
+          fileId: z.number().int().positive().optional(),
+        }),
+      ])
       .parse(raw);
+    if (input.type === "nexus") {
+      const { nexus, ...metadata } = await discoverNexus(
+        input.url,
+        input.fileId,
+      );
+      const { modId: nexusModId, url: sourceUrl, ...origin } = nexus;
+      const job = await start(user, "nexus", "metadata", {
+        ...origin,
+        nexusModId,
+        sourceUrl,
+        ...metadata,
+      });
+      return { jobId: job.id };
+    }
     return enqueue(
       await start(user, "github", "pending", await discover(input.url)),
     );
@@ -38,12 +60,25 @@ async function action(path: string, user: Actor, raw: unknown) {
     )
       insist(raw.size <= MAX, 413, "size", "压缩包不能超过 64 MiB");
     const file = upload.parse(raw);
+    let source: Record<string, unknown> = { type: "local" };
+    if (file.nexusJobId) {
+      const job = await getJob(file.nexusJobId, user, false);
+      insist(
+        job.kind === "nexus" &&
+          job.status === "metadata" &&
+          Date.now() - job.created < 600000,
+        409,
+        "nexus",
+        "请重新确认 Nexus 来源",
+      );
+      source = job.data;
+    }
     return signUpload(
       await start(
         user,
         "upload",
         "uploading",
-        { ...file, type: "local" },
+        { ...file, ...source },
         file.size,
       ),
     );

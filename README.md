@@ -32,6 +32,8 @@ uv run --locked python -m tools.registry author /path/to/registry.json
 
 `apps/portal` 使用 Cloudflare Workers、D1 与 R2，提供目录检索、GitHub 登录、仓库和本地 ZIP 投稿、审核与任务查询。使用 Node 24，在该目录依次执行 `npm ci`、`npm run db:local` 和 `npm run dev`。未配置登录时仅可浏览。部署前请阅读 [M4 环境与权限配置](docs/mod-registry-docs/03-portal-api.md#6-m4-测试部署)，不要将正式签名凭据交给门户。
 
+GitHub 定时检查只生成候选 Issue。Nexus 投稿需提供原始 ZIP，未授权时仅解析主页地址，不访问 Nexus API。详见 [M5 来源发现](docs/mod-registry-docs/03-portal-api.md#7-m5-来源发现)。
+
 ## 维护与发布
 
 1. 参考[注册协议与 CLI](docs/mod-registry-docs/02-registry-spec.md)准备 `registry/` 下的来源、授权摘要、发布及撤销记录。用 `tools.registry validate` 校验记录。PR 校验只允许修改来源，不等于审核批准。

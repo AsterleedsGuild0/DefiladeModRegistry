@@ -37,7 +37,7 @@ function ErrorNote({ message }: { message: string }) {
   return message ? <p role="alert">{message}</p> : null;
 }
 export function Submit({ initial }: { initial?: Job }) {
-  const [local, setLocal] = useState(initial?.kind === "upload"),
+  const [source, setSource] = useState("github"),
     [id, setId] = useState(initial?.id || ""),
     [job, setJob] = useState(initial),
     [busy, setBusy] = useState(""),
@@ -80,7 +80,7 @@ export function Submit({ initial }: { initial?: Job }) {
     setError("");
     setBusy("正在检查来源…");
     try {
-      if (local) {
+      if (source !== "github") {
         const file = form.get("file");
         if (
           !(file instanceof File) ||
@@ -96,10 +96,21 @@ export function Submit({ initial }: { initial?: Job }) {
         const sha256 = Array.from(new Uint8Array(bytes), (b) =>
           b.toString(16).padStart(2, "0"),
         ).join("");
+        const nexusJobId =
+          source === "nexus"
+            ? (
+                await request("discover", {
+                  type: "nexus",
+                  url: form.get("nexusUrl"),
+                  fileId: Number(form.get("fileId")) || undefined,
+                })
+              ).jobId
+            : undefined;
         const { uploadId, putUrl } = await request("uploads", {
           filename: file.name,
           size: file.size,
           sha256,
+          nexusJobId,
         });
         setBusy("正在上传至私有暂存桶…");
         const response = await fetch(putUrl, {
@@ -154,11 +165,26 @@ export function Submit({ initial }: { initial?: Job }) {
       {!id && !d && (
         <>
           <div className="tabs">
-            <button aria-pressed={!local} onClick={() => setLocal(false)}>
+            <button
+              disabled={!!busy}
+              aria-pressed={source === "github"}
+              onClick={() => setSource("github")}
+            >
               <GitBranch size={17} />
               GitHub
             </button>
-            <button aria-pressed={local} onClick={() => setLocal(true)}>
+            <button
+              disabled={!!busy}
+              aria-pressed={source === "nexus"}
+              onClick={() => setSource("nexus")}
+            >
+              Nexus
+            </button>
+            <button
+              disabled={!!busy}
+              aria-pressed={source === "local"}
+              onClick={() => setSource("local")}
+            >
               <Upload size={17} />
               本地 ZIP
             </button>
@@ -170,7 +196,33 @@ export function Submit({ initial }: { initial?: Job }) {
               void select(new FormData(e.currentTarget));
             }}
           >
-            {local ? (
+            {source === "nexus" && (
+              <>
+                <label>
+                  Nexus 模组主页
+                  <input
+                    name="nexusUrl"
+                    type="url"
+                    required
+                    placeholder="https://www.nexusmods.com/game/mods/123"
+                  />
+                </label>
+                <label>
+                  Nexus 文件 ID
+                  <input
+                    name="fileId"
+                    type="number"
+                    min="1"
+                    max="9007199254740991"
+                  />
+                  <small>
+                    已授权查询且有唯一首选主文件时可留空。请上传有权分发的原始
+                    ZIP，平台不会代为下载。
+                  </small>
+                </label>
+              </>
+            )}
+            {source !== "github" ? (
               <label>
                 原始安装包（最大 64 MiB）
                 <input name="file" type="file" required accept=".zip" />
@@ -200,12 +252,18 @@ export function Submit({ initial }: { initial?: Job }) {
             {String(d.loader).toUpperCase()} · {String(d.pluginId)} ·{" "}
             {String(d.version)} · {String(d.filename)}
           </p>
+          {d.type === "nexus" && (
+            <p>
+              {String(d.sourceUrl)} · 文件 ID {String(d.fileId)} ·{" "}
+              {d.verifiedMetadata ? "已查询元数据" : "作者填写，待核验"}
+            </p>
+          )}
           <label>
             注册 ID
             <input
               name="modId"
               required
-              pattern="[a-z0-9][a-z0-9.\\-]{1,126}[a-z0-9]"
+              pattern="[a-z0-9][a-z0-9.\-]{1,126}[a-z0-9]"
               placeholder="community.example"
             />
             <small>更新已有模组时填原注册 ID，不是游戏插件 ID。</small>

@@ -74,6 +74,7 @@ export const upload = z
     filename: z.string().regex(/^[^\\/\x00-\x1f]{1,180}\.zip$/i),
     size: z.number().int().positive().max(MAX),
     sha256: hash,
+    nexusJobId: z.uuid().optional(),
   })
   .strict();
 export const metadata = z
