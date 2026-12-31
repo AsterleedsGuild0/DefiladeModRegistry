@@ -1,0 +1,41 @@
+# Defilade Mod Registry
+
+[Defilade MOD Manager](https://github.com/AsterleedsGuild0/DefiladeBundle) 的社区模组目录与签名分发工具。玩家请从[管理器发行页](https://github.com/AsterleedsGuild0/DefiladeBundle/releases)下载客户端，不需要克隆本仓库或配置云服务。
+
+**当前处于内部测试阶段，尚未开放公开投稿。** 本仓库管理注册记录和发布历史，不在 Git 中保存安装包、授权原件或私钥。请勿在 Issue 或 PR 中粘贴访问凭据、临时下载链接或未授权文件。
+
+## 模组作者
+
+- DFL 包保留 `dfl/plugins/<pluginId>/plugin.json` 和 `main.gd`，API 为 2。DefiladeSE 包使用原生 `mod.json`，声明入口或资源。
+- 每个发布只包含一个插件、一个主 ZIP。压缩包上限 64 MiB，解压总量 256 MiB，文件树最多 4096 个节点。详见[安装包规范](docs/mod-registry-docs/07-package-spec.md)。
+- `registry.json` 是可选的投稿描述，不替代游戏清单。`pluginId` 对应游戏内身份，`modId` 由中央仓库分配。GitHub 公开可见不等于允许转载，发布前必须核实授权。
+
+## 本地检查
+
+安装 [uv](https://docs.astral.sh/uv/) 后在仓库根目录运行。Python 版本和依赖由 `pyproject.toml` 与 `uv.lock` 管理。
+
+```sh
+uv sync --locked
+uv run --locked python -m unittest discover -s tests -v
+```
+
+检查自己的安装包和投稿清单（替换示例路径）：
+
+```sh
+uv run --locked python -m tools.registry inspect /path/to/example.zip
+uv run --locked python -m tools.registry author /path/to/registry.json
+```
+
+设置 `GO_INTEROP=1` 可用 Go 验证 Python 生成的 TUF 信任链。将 `MANAGER_REPO` 指向管理器仓库绝对路径，可通过本地 S3 测试服务验证 DFL/SE 安装、更新、撤销与卸载。两项均需 Go；`GO` 可指定可执行文件路径。
+
+## 维护与发布
+
+1. 参考[注册协议与 CLI](docs/mod-registry-docs/02-registry-spec.md)准备 `registry/` 下的来源、授权摘要、发布及撤销记录。用 `tools.registry validate` 校验记录。PR 校验只允许修改来源，不等于审核批准。
+2. 本地使用 `tools.registry init` 建立独立测试信任根，`publish` 生成带签名的站点，`verify` 使用站外根验证。测试密钥不得用于生产。根私钥离线保管。
+3. R2 使用私有暂存桶、公开安装包桶和目录桶。ZIP 按 SHA256 寻址，先写不可变快照，最后切换 `metadata/timestamp.json`。测试和生产分别使用 GitHub Environments 的密钥与变量，详见[环境配置](docs/mod-registry-docs/02-registry-spec.md#7-m2-测试分发)。
+
+管理器只需要公开分发地址和可信根。TUF 验证来源、有效期及内容一致性，不代替代码审核。正式开放前须通过[安全审核与恢复验收](docs/mod-registry-docs/04-security-review.md)。
+
+## 设计与兼容性
+
+[总体架构](docs/mod-registry-docs/01-architecture.md) · [JSON Schema](packages/schemas/registry.json) · [门户设计](docs/mod-registry-docs/03-portal-api.md) · [实施计划](docs/mod-registry-docs/05-implementation-plan.md) · [管理器接入](docs/mod-registry-docs/06-manager-integration.md) · [旧源兼容](docs/mod-registry-docs/08-compatibility.md)

@@ -1,0 +1,42 @@
+name: Publish signed registry to R2
+on:
+  workflow_dispatch:
+    inputs:
+      environment:
+        type: choice
+        required: true
+        options: [test, production]
+      revision:
+        type: string
+        description: New monotonically increasing revision
+        required: true
+permissions:
+  contents: read
+concurrency:
+  group: registry-${{ inputs.environment }}
+  cancel-in-progress: false
+jobs:
+  publish:
+    if: github.ref == 'refs/heads/main' && (inputs.environment == 'test' || (inputs.environment == 'production' && vars.M3_RELEASE_APPROVED == 'true'))
+    environment: ${{ inputs.environment }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - run: python3 -m pip install --user uv==0.14.0
+      - run: uv sync --locked
+      - run: uv run --locked --offline python -m tools.r2 "$REVISION"
+        env:
+          REVISION: ${{ inputs.revision }}
+          R2_ACCOUNT_ID: ${{ vars.R2_ACCOUNT_ID }}
+          R2_STAGING_BUCKET: ${{ vars.R2_STAGING_BUCKET }}
+          R2_REGISTRY_BUCKET: ${{ vars.R2_REGISTRY_BUCKET }}
+          R2_PACKAGES_BUCKET: ${{ vars.R2_PACKAGES_BUCKET }}
+          R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+          TUF_ROOT_B64: ${{ vars.TUF_ROOT_B64 }}
+          TUF_TARGETS_B64: ${{ secrets.TUF_TARGETS_B64 }}
+          TUF_SNAPSHOT_B64: ${{ secrets.TUF_SNAPSHOT_B64 }}
+          TUF_TIMESTAMP_B64: ${{ secrets.TUF_TIMESTAMP_B64 }}

@@ -134,3 +134,18 @@ M0 选用标准 TUF Metadata 信封（Ed25519），不叠加自定义签名，�
 - `uv run --locked python -m unittest discover -s tests` 运行样本测试；设置 `GO_INTEROP=1` 并提供 Go 工具链后同时运行 Go 互操作验证。
 
 必须交付离线根授权、轮换与撤销、过期续签、断代恢复流程及跨语言正反测试向量。续签分配新 revision。客户端核验及安装状态见 [06](06-manager-integration.md)。
+
+## 7. M2 测试分发
+
+在 Registry 仓库建立 GitHub Environments `test`、`production`，各自使用独立桶和密钥，仅允许受保护 main，要求维护者审批。M2 只使用 test。生产任务另受仓库变量 `M3_RELEASE_APPROVED` 门禁，完成 M3 审核与恢复演练前不要设置。不要在 PR 工作流提供以下凭证。
+
+| 类型 | 名称 | 值 |
+|---|---|---|
+| Environment Secrets | `R2_ACCESS_KEY_ID`、`R2_SECRET_ACCESS_KEY` | R2 S3 凭据，限指定桶；读取冻结对象，读写分发对象 |
+| Environment Secrets | `TUF_TARGETS_B64`、`TUF_SNAPSHOT_B64`、`TUF_TIMESTAMP_B64` | 对应角色 PEM 文件逐个作单行 Base64 编码，绝不上传 root.pem |
+| Environment Variables | `TUF_ROOT_B64` | 受信任 root.json 原始字节的单行 Base64 |
+| Environment Variables | `R2_ACCOUNT_ID`、`R2_STAGING_BUCKET`、`R2_REGISTRY_BUCKET`、`R2_PACKAGES_BUCKET` | 账号 ID 和三个不同的桶名，不填 URL |
+
+本地可用同名环境变量运行 `uv run --locked python -m tools.r2 1`。首次将授权的测试包放到私有 staging 的 `frozen/<sha256>.zip`，准备第 6 节的 registry 记录。手动运行 Publish signed registry to R2，输入递增 revision。上传器验证完整站点，将 ZIP 写入 packages 的 `blobs/sha256/`，将不可变元数据放到 registry 的 `revisions/<revision>/`，最后条件更新 `metadata/timestamp.json`。失败时旧入口保持不变；若已留下不可变对象，重新签发须选择更高 revision。入口禁用 CDN 缓存。M2 不自动清理旧包或处理 CDN 撤销。
+
+管理器仓库按构建环境（标签为 production，其他为 test）设置公开变量 `REGISTRY_URL`、`PACKAGES_URL`（分别为 registry、packages 桶的 HTTPS 公开基址，不带对象路径）和同一 `TUF_ROOT_B64`。三个变量都留空时不访问社区源。管理器不需要 R2 写凭据或签名私钥。分环境构建不得共用测试和生产信任根。

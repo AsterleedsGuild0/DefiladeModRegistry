@@ -72,13 +72,15 @@ def verify(anchor, site, minimum=1):
     return index
 
 
-def publish(home, base, packages, output):
+def publish(home, base, packages, output, revision=None):
     require(not home.resolve().is_relative_to(output.resolve()) and not output.resolve().is_relative_to(home.resolve()), 'keys and output must be separate')
     output.mkdir(parents=True, exist_ok=True)
     lock = output / '.publishing'
     lock.mkdir()
     try:
-        rev = max((int(p.name) for p in output.iterdir() if p.is_dir() and p.name.isdecimal()), default=0) + 1
+        next_revision = max((int(p.name) for p in output.iterdir() if p.is_dir() and p.name.isdecimal()), default=0) + 1
+        rev = next_revision if revision is None else revision
+        require(next_revision <= rev <= 9007199254740991, 'invalid revision')
         expires = datetime.now(UTC).replace(microsecond=0) + timedelta(days=7)
         with TemporaryDirectory(dir=output) as temp:
             site = Path(temp) / 'site'

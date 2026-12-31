@@ -1,0 +1,88 @@
+import json
+import os
+import subprocess
+import threading
+import unittest
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+import boto3
+from botocore.config import Config
+
+import test_registry as fixtures
+from tools.r2 import upload
+
+
+class Objects(BaseHTTPRequestHandler):
+    def log_message(self, *args):
+        pass
+
+    def do_GET(self):
+        file = self.server.root / self.path.lstrip('/')
+        if not file.exists():
+            self.send_response(404)
+            self.end_headers()
+            self.wfile.write(b'<Error><Code>NoSuchKey</Code></Error>')
+            return
+        self.send_response(200)
+        self.send_header('ETag', '"test"')
+        self.end_headers()
+        self.wfile.write(file.read_bytes())
+
+    def do_PUT(self):
+        file = self.server.root / self.path.lstrip('/')
+        content = self.rfile.read(int(self.headers['Content-Length']))
+        if file.exists() and self.headers.get('If-Match') != '"test"' or not file.exists() and self.headers.get('If-None-Match') != '*':
+            self.send_error(412)
+            return
+        file.parent.mkdir(parents=True, exist_ok=True)
+        file.write_bytes(content)
+        self.send_response(200)
+        self.end_headers()
+
+
+class Distribution(unittest.TestCase):
+    def test_conditional_release(self):
+        f = fixtures.Registry()
+        f.setUp()
+        self.addCleanup(f.doCleanups)
+        f.seed()
+        server = ThreadingHTTPServer(('127.0.0.1', 0), Objects)
+        server.root = f.root / 'buckets'
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        client = boto3.client('s3', region_name='auto', endpoint_url=f'http://127.0.0.1:{server.server_port}', aws_access_key_id='test', aws_secret_access_key='test', config=Config(request_checksum_calculation='when_required'))
+        pointer = server.root / 'meta/metadata/timestamp.json'
+
+        def send(rev):
+            return upload(client, 'meta', 'packages', f.anchor, f.output / str(rev))
+
+        for rev in range(1, 4):
+            if rev == 2:
+                for loader in ('se', 'dfl'):
+                    folder = f.base / 'releases' / ('example.' + loader)
+                    r = json.loads((folder / 'r1.json').read_bytes())
+                    data = fixtures.sample(loader)
+                    if loader == 'se':
+                        data['mods/SE.demo/mod.json'] = data['mods/SE.demo/mod.json'].replace('1.2.0', '1.3.0')
+                        r['version'] = 'v1.3.0'
+                    else:
+                        data['dfl/plugins/demo/main.gd'] += '\n# revision 2'
+                    h = fixtures.pack(f.file, data)
+                    r.update(sequence=2, releaseId='r2')
+                    r['artifacts'][0].update(sha256=h, size=f.file.stat().st_size)
+                    f.file.rename(f.root / (h + '.zip'))
+                    fixtures.write(folder / 'r2.json', r)
+            if rev == 3:
+                fixtures.write(f.base / 'revocations/bad.json', dict(scope='hash', sha256=h, reason='withdrawn'))
+            f.publish()
+            self.assertEqual(send(rev), rev)
+            self.assertEqual(json.loads(pointer.read_bytes())['signed']['version'], rev)
+            (server.root / f'stamp{rev}').write_bytes(pointer.read_bytes())
+        with self.assertRaisesRegex(ValueError, 'increase'):
+            send(2)
+        self.assertEqual(pointer.read_bytes(), (server.root / 'stamp3').read_bytes())
+        if os.getenv('MANAGER_REPO'):
+            (server.root / 'root.json').write_bytes(f.anchor.read_bytes())
+            subprocess.run([os.getenv('GO', 'go'), 'test', '-count=1', '-run', '^TestSignedRegistry$', '-v', '.'], cwd=Path(os.environ['MANAGER_REPO']), env=dict(os.environ, REGISTRY_FIXTURE=str(server.root)), check=True)
