@@ -6,6 +6,15 @@ on:
         type: choice
         required: true
         options: [test, production]
+      report_sha256:
+        type: string
+        description: SHA256 of the signed report from the scan run for this commit
+        required: true
+      resolutions:
+        type: string
+        description: JSON object mapping each warning ID to its review disposition
+        required: true
+        default: '{}'
       revision:
         type: string
         description: New monotonically increasing revision
@@ -30,6 +39,13 @@ jobs:
       - run: uv run --locked --offline python -m tools.r2 "$REVISION"
         env:
           REVISION: ${{ inputs.revision }}
+          REPORT_SHA256: ${{ inputs.report_sha256 }}
+          CF_ZONE_ID: ${{ vars.CF_ZONE_ID }}
+          PACKAGES_URL: ${{ vars.PACKAGES_URL }}
+          CF_PURGE_TOKEN: ${{ secrets.CF_PURGE_TOKEN }}
+          RESOLUTIONS: ${{ inputs.resolutions }}
+          SCAN_PUBLIC_B64: ${{ vars.SCAN_PUBLIC_B64 }}
+          REVIEWER_IDS: ${{ vars.REVIEWER_IDS }}
           R2_ACCOUNT_ID: ${{ vars.R2_ACCOUNT_ID }}
           R2_STAGING_BUCKET: ${{ vars.R2_STAGING_BUCKET }}
           R2_REGISTRY_BUCKET: ${{ vars.R2_REGISTRY_BUCKET }}

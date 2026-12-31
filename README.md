@@ -15,8 +15,8 @@
 安装 [uv](https://docs.astral.sh/uv/) 后在仓库根目录运行。Python 版本和依赖由 `pyproject.toml` 与 `uv.lock` 管理。
 
 ```sh
-uv sync --locked
-uv run --locked python -m unittest discover -s tests -v
+uv sync --locked --group scan
+uv run --locked --group scan python -m unittest discover -s tests -v
 ```
 
 检查自己的安装包和投稿清单（替换示例路径）：
@@ -34,7 +34,7 @@ uv run --locked python -m tools.registry author /path/to/registry.json
 2. 本地使用 `tools.registry init` 建立独立测试信任根，`publish` 生成带签名的站点，`verify` 使用站外根验证。测试密钥不得用于生产。根私钥离线保管。
 3. R2 使用私有暂存桶、公开安装包桶和目录桶。ZIP 按 SHA256 寻址，先写不可变快照，最后切换 `metadata/timestamp.json`。测试和生产分别使用 GitHub Environments 的密钥与变量，详见[环境配置](docs/mod-registry-docs/02-registry-spec.md#7-m2-测试分发)。
 
-管理器只需要公开分发地址和可信根。TUF 验证来源、有效期及内容一致性，不代替代码审核。正式开放前须通过[安全审核与恢复验收](docs/mod-registry-docs/04-security-review.md)。
+R2 发布必须先运行 `Freeze and scan registry`，再由另一位维护者核对同一提交的报告摘要与警告，手动运行发布工作流。管理器只需要公开分发地址和可信根。TUF 验证来源、有效期及内容一致性，不代替代码审核。参见[审核、撤销及根轮换操作手册](docs/mod-registry-docs/04-security-review.md#8-m3-操作手册)。
 
 ## 设计与兼容性
 

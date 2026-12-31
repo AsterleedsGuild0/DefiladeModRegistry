@@ -1,0 +1,37 @@
+name: Freeze and scan registry
+on:
+  workflow_dispatch:
+    inputs:
+      environment:
+        type: choice
+        required: true
+        options: [test, production]
+permissions:
+  contents: read
+jobs:
+  scan:
+    if: github.ref == 'refs/heads/main'
+    environment: scan-${{ inputs.environment }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - run: python3 -m pip install --user uv==0.14.0
+      - name: Build isolated worker before providing credentials
+        run: |
+          uv sync --locked
+          uv export --locked --only-group scan --no-emit-project -o scan-requirements.txt
+          docker build --no-cache -t registry-scanner:local -f security/Scanner.Dockerfile .
+          SCANNER_DOCKER=1 uv run --locked --group scan python -m unittest discover -s tests -p test_review.py -v
+      - name: Freeze, inspect and sign report
+        run: uv run --locked --offline python -m tools.review
+        env:
+          R2_ACCOUNT_ID: ${{ vars.R2_ACCOUNT_ID }}
+          R2_STAGING_BUCKET: ${{ vars.R2_STAGING_BUCKET }}
+          R2_REGISTRY_BUCKET: ${{ vars.R2_REGISTRY_BUCKET }}
+          R2_PACKAGES_BUCKET: ${{ vars.R2_PACKAGES_BUCKET }}
+          R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+          SCAN_PRIVATE_B64: ${{ secrets.SCAN_PRIVATE_B64 }}

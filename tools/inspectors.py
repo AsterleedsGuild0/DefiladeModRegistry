@@ -40,7 +40,7 @@ def identity(loader, plugin):
         require(loader == 'se' and re.fullmatch('[a-zA-Z0-9_-][a-zA-Z0-9_.-]{0,79}', plugin) and plugin.lower() not in {'defiladese', 'dumps'}, 'reserved or invalid SE ID')
 
 
-def inspect_package(path):
+def inspect_package(path, *, on_native=None):
     require(0 < path.stat().st_size <= LIMIT, 'ZIP size')
     nodes, explicit, files, manifests = {}, set(), {}, []
     total = compressed = 0
@@ -64,7 +64,7 @@ def inspect_package(path):
             if directory:
                 require(not entry.file_size, 'nonempty directory')
                 continue
-            require(not name.lower().endswith(('.exe', '.dll', '.gdextension', '.so', '.dylib')), 'native executable')
+            native = name.lower().endswith(('.exe', '.dll', '.gdextension', '.so', '.dylib'))
             manifest = parts[-1] in ('plugin.json', 'mod.json')
             size = 0
             compressed += entry.compress_size
@@ -72,12 +72,15 @@ def inspect_package(path):
             with archive.open(entry) as stream:
                 while chunk := stream.read(65536):
                     if not size:
-                        require(not chunk.startswith((b'MZ', b'\x7fELF')), 'native executable')
+                        if on_native and chunk.startswith(b'MZ'):
+                            on_native(chunk)
+                        native = native or chunk.startswith((b'MZ', b'\x7fELF'))
                     size += len(chunk)
                     total += len(chunk)
                     require(size <= LIMIT and total <= 4 * LIMIT and size <= 100 * entry.compress_size, 'expanded size or ratio')
                     if manifest:
                         data.extend(chunk)
+            require(not native, 'native executable')
             files[name] = size
             if manifest:
                 manifests.append((name, decode(data)))

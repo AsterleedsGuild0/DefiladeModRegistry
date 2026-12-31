@@ -39,6 +39,21 @@ def init(home):
     (home / 'root.json').write_bytes(signed(root, offline))
 
 
+def rotate(old, new):
+    """Offline transition: both old and replacement root authorize the same bytes."""
+    previous = Metadata.from_bytes((old / 'root.json').read_bytes())
+    previous.verify_delegate('root', previous)
+    signer = CryptoSigner(load_pem_private_key((old / 'root.pem').read_bytes(), None))
+    init(new)
+    replacement = Metadata.from_bytes((new / 'root.json').read_bytes())
+    replacement.signed.version = previous.signed.version + 1
+    replacement.sign(signer)
+    replacement.sign(CryptoSigner(load_pem_private_key((new / 'root.pem').read_bytes(), None)), append=True)
+    previous.verify_delegate('root', replacement)
+    replacement.verify_delegate('root', replacement)
+    (new / 'root.json').write_bytes(replacement.to_bytes())
+
+
 def verify(anchor, site, minimum=1):
     trusted = TrustedMetadataSet(anchor.read_bytes(), EnvelopeType.METADATA)
     meta = site / 'metadata'
@@ -88,7 +103,8 @@ def publish(home, base, packages, output, revision=None):
             meta = site / 'metadata'
             meta.mkdir()
             anchor = home / 'root.json'
-            (meta / '1.root.json').write_bytes(anchor.read_bytes())
+            root_version = Metadata.from_bytes(anchor.read_bytes()).signed.version
+            (meta / f'{root_version}.root.json').write_bytes(anchor.read_bytes())
 
             def emit(role, body):
                 key = load_pem_private_key((home / (role + '.pem')).read_bytes(), None)
@@ -99,7 +115,7 @@ def publish(home, base, packages, output, revision=None):
             target = TargetFile.from_data('index.json', (site / 'targets/index.json').read_bytes(), ['sha256'])
             targets = emit('targets', Targets(version=rev, expires=expires, targets={'index.json': target}))
             snapshot = emit('snapshot', Snapshot(version=rev, expires=expires, meta={'targets.json': targets}))
-            emit('timestamp', Timestamp(version=rev, expires=expires, snapshot_meta=snapshot))
+            emit('timestamp', Timestamp(version=rev, expires=expires, snapshot_meta=snapshot, unrecognized_fields={'rootVersion': root_version}))
             index = verify(anchor, site, rev)
             site.rename(output / str(rev))
             return index
@@ -110,7 +126,7 @@ def publish(home, base, packages, output, revision=None):
 def main():
     parser = argparse.ArgumentParser(description='Defilade local test registry')
     commands = parser.add_subparsers(dest='command', required=True)
-    for name, fields in {'init': 'keys', 'inspect': 'zip', 'validate': 'registry', 'author': 'file', 'publish': 'keys registry packages output', 'verify': 'anchor site'}.items():
+    for name, fields in {'init': 'keys', 'rotate': 'old new', 'inspect': 'zip', 'validate': 'registry', 'author': 'file', 'publish': 'keys registry packages output', 'verify': 'anchor site'}.items():
         command = commands.add_parser(name)
         for field in fields.split():
             command.add_argument(field, type=Path)
@@ -120,6 +136,7 @@ def main():
     try:
         match args.command:
             case 'init': init(args.keys)
+            case 'rotate': rotate(args.old, args.new)
             case 'inspect': print(json.dumps(inspect_package(args.zip)))
             case 'validate': records(args.registry)
             case 'author': read_record(args.file, 'author')

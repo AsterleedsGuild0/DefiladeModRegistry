@@ -11,6 +11,8 @@ from botocore.config import Config
 
 import test_registry as fixtures
 from tools.r2 import upload
+from tools.registry import rotate
+from tools.review import candidates, freeze
 
 
 class Objects(BaseHTTPRequestHandler):
@@ -26,6 +28,7 @@ class Objects(BaseHTTPRequestHandler):
             return
         self.send_response(200)
         self.send_header('ETag', '"test"')
+        self.send_header('Content-Length', str(file.stat().st_size))
         self.end_headers()
         self.wfile.write(file.read_bytes())
 
@@ -46,7 +49,8 @@ class Distribution(unittest.TestCase):
         f = fixtures.Registry()
         f.setUp()
         self.addCleanup(f.doCleanups)
-        f.seed()
+        f.seed(keep_root=True)
+        original = f.anchor.read_bytes()
         server = ThreadingHTTPServer(('127.0.0.1', 0), Objects)
         server.root = f.root / 'buckets'
         self.addCleanup(server.server_close)
@@ -54,12 +58,28 @@ class Distribution(unittest.TestCase):
         threading.Thread(target=server.serve_forever, daemon=True).start()
         client = boto3.client('s3', region_name='auto', endpoint_url=f'http://127.0.0.1:{server.server_port}', aws_access_key_id='test', aws_secret_access_key='test', config=Config(request_checksum_calculation='when_required'))
         pointer = server.root / 'meta/metadata/timestamp.json'
+        record = candidates(f.base, 'a'*40)['artifacts']['example.se/r1']
+        name = record['sha256'] + '.zip'
+        incoming = server.root / 'staging/incoming' / name
+        incoming.parent.mkdir(parents=True)
+        incoming.write_bytes((f.root / name).read_bytes())
+        artifact = f.root / 'staged'
+        freeze(client, 'staging', 'packages', record, artifact)
+        incoming.write_bytes(b'x'*record['size'])
+        freeze(client, 'staging', 'packages', record, artifact)
+        self.assertEqual(artifact.read_bytes(), (f.root / name).read_bytes())
+        (server.root / 'staging/frozen' / name).write_bytes(incoming.read_bytes())
+        with self.assertRaisesRegex(ValueError, 'hash mismatch'):
+            freeze(client, 'staging', 'packages', record, artifact)
 
         def send(rev):
             return upload(client, 'meta', 'packages', f.anchor, f.output / str(rev))
 
         for rev in range(1, 4):
             if rev == 2:
+                rotate(f.keys, f.root / 'rotated')
+                f.keys = f.root / 'rotated'
+                f.anchor = f.keys / 'root.json'
                 for loader in ('se', 'dfl'):
                     folder = f.base / 'releases' / ('example.' + loader)
                     r = json.loads((folder / 'r1.json').read_bytes())
@@ -84,5 +104,5 @@ class Distribution(unittest.TestCase):
             send(2)
         self.assertEqual(pointer.read_bytes(), (server.root / 'stamp3').read_bytes())
         if os.getenv('MANAGER_REPO'):
-            (server.root / 'root.json').write_bytes(f.anchor.read_bytes())
+            (server.root / 'root.json').write_bytes(original)
             subprocess.run([os.getenv('GO', 'go'), 'test', '-count=1', '-run', '^TestSignedRegistry$', '-v', '.'], cwd=Path(os.environ['MANAGER_REPO']), env=dict(os.environ, REGISTRY_FIXTURE=str(server.root)), check=True)

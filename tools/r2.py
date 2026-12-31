@@ -4,6 +4,10 @@ import base64
 import hashlib
 import os
 import re
+import json
+from urllib.parse import urlsplit
+from http.client import HTTPSConnection
+from tuf.api.metadata import Metadata
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
@@ -12,8 +16,9 @@ from botocore.config import Config
 from botocore.exceptions import ClientError
 
 from .catalog import records
-from .inspectors import require
+from .inspectors import decode, require
 from .registry import publish, verify
+from .review import authorize
 
 
 def upload(client, registry, packages, anchor, site):
@@ -26,10 +31,24 @@ def upload(client, registry, packages, anchor, site):
             raise
         condition = {'IfNoneMatch': '*'}
     else:
-        from .inspectors import decode
         with old['Body'] as stream:
-            previous = decode(stream.read())['signed']['version']
+            prior = decode(stream.read())['signed']
+        previous = prior['version']
         require(revision > previous, 'revision must increase')
+        current = prior.get('rootVersion', 1)
+        replacement = Metadata.from_bytes(anchor.read_bytes())
+        version = replacement.signed.version
+        require(version in (current, current + 1), 'invalid root transition')
+        if version != current:
+            with client.get_object(Bucket=registry, Key=f'metadata/{current}.root.json')['Body'] as stream:
+                old_root = Metadata.from_bytes(stream.read())
+            old_root.verify_delegate('root', replacement)
+            replacement.verify_delegate('root', replacement)
+        catalog = f'snapshots/{previous}/catalog.json'
+        with client.get_object(Bucket=registry, Key=f'revisions/{previous}/{catalog}')['Body'] as stream:
+            prior_bans = decode(stream.read())['revocations']
+        new_bans = decode((site / f'snapshots/{revision}/catalog.json').read_bytes())['revocations']
+        require(all(ban in new_bans for ban in prior_bans), 'revocations cannot be removed')
         condition = {'IfMatch': old['ETag']}
     for file in sorted(site.rglob('*')):
         if not file.is_file():
@@ -39,7 +58,7 @@ def upload(client, registry, packages, anchor, site):
             continue
         blob = path.startswith('blobs/')
         bucket = packages if blob else registry
-        key = path if blob else f'revisions/{revision}/{path}'
+        key = path if blob or path.endswith('.root.json') else f'revisions/{revision}/{path}'
         with file.open('rb') as body:
             try:
                 client.put_object(Bucket=bucket, Key=key, Body=body, IfNoneMatch='*',
@@ -56,7 +75,7 @@ def upload(client, registry, packages, anchor, site):
     return revision
 
 
-def deploy(revision, base):
+def storage():
     account = os.environ['R2_ACCOUNT_ID']
     require(re.fullmatch('[a-f0-9]{32}', account), 'invalid R2 account ID')
     staging, registry, packages = (os.environ['R2_' + name + '_BUCKET'] for name in ('STAGING', 'REGISTRY', 'PACKAGES'))
@@ -64,6 +83,36 @@ def deploy(revision, base):
     client = boto3.client('s3', endpoint_url=f'https://{account}.r2.cloudflarestorage.com', region_name='auto',
                           aws_access_key_id=os.environ['R2_ACCESS_KEY_ID'], aws_secret_access_key=os.environ['R2_SECRET_ACCESS_KEY'],
                           config=Config(request_checksum_calculation='when_required', response_checksum_validation='when_required'))
+    return client, staging, registry, packages
+
+
+def purge(client, packages, revocations):
+    hashes = sorted({r['sha256'] for r in revocations if r['scope'] == 'hash'})
+    if not hashes:
+        return
+    zone = os.environ['CF_ZONE_ID']
+    base = os.environ['PACKAGES_URL'].rstrip('/')
+    url = urlsplit(base)
+    require(re.fullmatch('[0-9a-f]{32}', zone) and url.scheme == 'https' and url.hostname and not url.username and not url.query and not url.fragment, 'invalid purge configuration')
+    headers = {'Authorization': 'Bearer ' + os.environ['CF_PURGE_TOKEN'], 'Content-Type': 'application/json'}
+    for offset in range(0, len(hashes), 30):
+        urls = []
+        for h in hashes[offset:offset + 30]:
+            key = f'blobs/sha256/{h[:2]}/{h}.zip'
+            client.delete_object(Bucket=packages, Key=key)
+            urls.append(base + '/' + key)
+        conn = HTTPSConnection('api.cloudflare.com', timeout=20)
+        try:
+            conn.request('POST', f'/client/v4/zones/{zone}/purge_cache', json.dumps({'files': urls}), headers)
+            response = conn.getresponse()
+            require(response.status == 200 and decode(response.read()).get('success') is True, 'signed revocation active; CDN purge failed')
+        finally:
+            conn.close()
+
+
+def deploy(revision, base):
+    client, staging, registry, packages = storage()
+    authorize(client, staging, base, revision)
     _, releases, revocations = records(base)
     with TemporaryDirectory() as tmp:
         work = Path(tmp)
@@ -94,7 +143,9 @@ def deploy(revision, base):
                         out.write(part)
         output = work / 'out'
         publish(keys, base, work, output, revision)
-        return upload(client, registry, packages, keys / 'root.json', output / str(revision))
+        published = upload(client, registry, packages, keys / 'root.json', output / str(revision))
+        purge(client, packages, revocations)
+        return published
 
 
 if __name__ == '__main__':

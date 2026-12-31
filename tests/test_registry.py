@@ -47,9 +47,10 @@ class Registry(unittest.TestCase):
         self.site = self.output / '1'
         self.file = self.root / 'example.zip'
 
-    def seed(self):
+    def seed(self, keep_root=False):
         init(self.keys)
-        (self.keys / 'root.pem').unlink()
+        if not keep_root:
+            (self.keys / 'root.pem').unlink()
         for loader, plugin in [('dfl', 'demo'), ('se', 'SE.demo')]:
             h = pack(self.file, sample(loader))
             size = self.file.stat().st_size

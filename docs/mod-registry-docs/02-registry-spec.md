@@ -131,7 +131,7 @@ M0 选用标准 TUF Metadata 信封（Ed25519），不叠加自定义签名，�
 - `validate registry`：检查 `sources/<type>/<modId>.yaml`、`permissions/<permissionRef>.json`、`releases/<modId>/<releaseId>.json`、`revocations/<记录名>.json`。均可用 JSON 或 YAML。授权记录包含 modId、redistribution=true、evidenceSha256，仅作测试声明，不代表审核通过。
 - `publish WORK/keys registry WORK/packages WORK/output`：提供以完整小写 SHA256 命名的 `.zip`。每次调用创建新 revision，保留数字目录以保持递增。仅发布完整验证通过的独立测试站；同目录并发写被拒绝。进程异常退出确认无发布任务后方可清理 `.publishing` 锁。
 - `verify WORK/keys/root.json WORK/output/1 --minimum 1`：从外部根验证站点，最低 revision 由调用者提供。生产信任状态、轮换、审批和撤销对账不在本地 CLI 中。
-- `uv run --locked python -m unittest discover -s tests` 运行样本测试；设置 `GO_INTEROP=1` 并提供 Go 工具链后同时运行 Go 互操作验证。
+- `uv run --locked --group scan python -m unittest discover -s tests` 运行样本测试；设置 `GO_INTEROP=1` 并提供 Go 工具链后同时运行 Go 互操作验证。
 
 必须交付离线根授权、轮换与撤销、过期续签、断代恢复流程及跨语言正反测试向量。续签分配新 revision。客户端核验及安装状态见 [06](06-manager-integration.md)。
 
@@ -146,6 +146,6 @@ M0 选用标准 TUF Metadata 信封（Ed25519），不叠加自定义签名，�
 | Environment Variables | `TUF_ROOT_B64` | 受信任 root.json 原始字节的单行 Base64 |
 | Environment Variables | `R2_ACCOUNT_ID`、`R2_STAGING_BUCKET`、`R2_REGISTRY_BUCKET`、`R2_PACKAGES_BUCKET` | 账号 ID 和三个不同的桶名，不填 URL |
 
-本地可用同名环境变量运行 `uv run --locked python -m tools.r2 1`。首次将授权的测试包放到私有 staging 的 `frozen/<sha256>.zip`，准备第 6 节的 registry 记录。手动运行 Publish signed registry to R2，输入递增 revision。上传器验证完整站点，将 ZIP 写入 packages 的 `blobs/sha256/`，将不可变元数据放到 registry 的 `revisions/<revision>/`，最后条件更新 `metadata/timestamp.json`。失败时旧入口保持不变；若已留下不可变对象，重新签发须选择更高 revision。入口禁用 CDN 缓存。M2 不自动清理旧包或处理 CDN 撤销。
+首次将授权测试包放到私有 staging 的 `incoming/<sha256>.zip`，准备第 6 节的 registry 记录。R2 发布还需满足 [M3 审批门禁](04-security-review.md#8-m3-操作手册)，仅配置上述变量不能发布。上传器验证完整站点，将 ZIP 写入 packages 的 `blobs/sha256/`，不可变元数据放到 registry 的 `revisions/<revision>/`，根放入 `metadata/<版本>.root.json`，最后条件更新 `metadata/timestamp.json`。切换前失败时旧入口保持不变；若已留下不可变对象，重新签发须选择更高 revision。入口禁用 CDN 缓存。
 
 管理器仓库按构建环境（标签为 production，其他为 test）设置公开变量 `REGISTRY_URL`、`PACKAGES_URL`（分别为 registry、packages 桶的 HTTPS 公开基址，不带对象路径）和同一 `TUF_ROOT_B64`。三个变量都留空时不访问社区源。管理器不需要 R2 写凭据或签名私钥。分环境构建不得共用测试和生产信任根。
